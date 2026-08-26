@@ -5,12 +5,21 @@ import { useCurrency } from '@/hooks/useCurrency'
 import { useStore } from '@/lib/store'
 import type { AppSettings } from '@/types'
 
-// Risk per trade dibatasi tiga pilihan, bukan ketikan bebas. Alat ini
-// membandingkan RENCANA; kolom risk yang bisa diisi apa saja mengundang
-// pertanyaan yang salah — "berapa % yang bikin kurvanya paling bagus". Menaikkan
-// risk selalu membuat kurva terlihat lebih baik, sampai satu rentetan rugi
-// menghapusnya.
+// Tiga angka yang paling sering dipakai, tersedia sebagai pintasan — bukan
+// sebagai batas. Risk boleh diketik bebas: aturan tiap prop firm berbeda, dan
+// memaksa 0,5/1/2% membuat akun dengan batas 3% mustahil disimulasikan.
+//
+// Yang tetap dijaga: menaikkan risk SELALU membuat kurva terlihat lebih bagus,
+// sampai satu rentetan rugi menghapusnya. Karena itu angka di atas 3% diberi
+// peringatan drawdown, bukan dilarang diam-diam.
 const RISK_OPTIONS = [0.5, 1, 2] as const
+const RISK_MIN = 0.01
+const RISK_MAX = 100
+
+// Berapa kali rugi beruntun yang cukup untuk menghapus setengah akun.
+// Dihitung, bukan ditakut-takuti: 0,5^(1/r) dalam basis (1 - risk).
+const rugiBeruntunSetengah = (riskPct: number) =>
+  Math.ceil(Math.log(0.5) / Math.log(1 - riskPct / 100))
 
 // Skema bagi hasil prop firm yang umum. 80% standar di kebanyakan firm; 95%
 // biasanya tingkat tertinggi setelah scaling atau untuk akun premium.
@@ -56,6 +65,64 @@ export type Plan = {
   riskPct: number
   tradesPerMonth: number
   compound: boolean
+}
+
+// Pintasan + ketikan bebas dalam satu kendali.
+//
+// Di level modul, bukan di dalam komponen pemanggilnya: komponen yang dibuat
+// saat render adalah tipe baru setiap render, dan React akan membongkar-pasang
+// input-nya — fokus hilang setiap satu karakter diketik.
+function RiskPicker({ value, onChange, compact = false }: {
+  value: number
+  onChange: (v: number) => void
+  compact?: boolean
+}) {
+  // Teks disimpan terpisah dari angkanya supaya "1." dan "0,5" bisa diketik.
+  // Tanpa ini, setiap ketikan diformat ulang dan koma/titiknya hilang seketika.
+  const [teks, setTeks] = useState<string | null>(null)
+  const tampil = teks ?? String(value)
+
+  const terapkan = (raw: string) => {
+    setTeks(raw)
+    const n = parseFloat(raw.replace(',', '.'))
+    if (Number.isFinite(n) && n >= RISK_MIN && n <= RISK_MAX) onChange(n)
+  }
+
+  return (
+    <div className="space-y-1.5">
+      <div className={`grid grid-cols-4 ${compact ? 'gap-1' : 'gap-1.5'}`}>
+        {RISK_OPTIONS.map(v => (
+          <Button key={v} type="button" size="sm"
+            variant={value === v ? 'default' : 'outline'}
+            className={`${compact ? 'h-9 px-1 text-[11px]' : 'h-9 text-xs'} font-bold tabular-nums`}
+            onClick={() => { setTeks(null); onChange(v) }}>{v}%</Button>
+        ))}
+        <div className="relative">
+          <Input
+            value={tampil}
+            onChange={e => terapkan(e.target.value)}
+            onBlur={() => {
+              const n = parseFloat(tampil.replace(',', '.'))
+              // Kosong atau bukan angka = batal mengetik, BUKAN "risk nol".
+              // Mengubahnya jadi 0,01% berarti menghapus isi kolom untuk
+              // mengetik ulang diam-diam mengganti angka yang sedang dipakai.
+              if (Number.isFinite(n)) onChange(Math.min(RISK_MAX, Math.max(RISK_MIN, n)))
+              setTeks(null)
+            }}
+            inputMode="decimal"
+            aria-label="Risk per trade custom (%)"
+            className={`${compact ? 'h-9 text-[11px]' : 'h-9 text-xs'} pr-5 text-center font-bold tabular-nums
+              ${RISK_OPTIONS.some(v => v === value) ? '' : 'border-primary/60'}`} />
+          <span className="absolute right-1.5 top-1/2 -translate-y-1/2 text-[10px] text-muted-foreground pointer-events-none">%</span>
+        </div>
+      </div>
+      {value > 3 && (
+        <p className="text-[11px] text-amber-400 leading-relaxed">
+          Risk {value}%: {rugiBeruntunSetengah(value)}× rugi beruntun sudah memangkas separuh akun.
+        </p>
+      )}
+    </div>
+  )
 }
 
 function calcPlanStats(p: Plan) {
@@ -267,14 +334,7 @@ function ManualSimulator({ fmt, plans, setPlans, onGoToCompare }: ManualProps) {
 
             <div>
               <Label className="text-xs">Risk / Trade</Label>
-              <div className="mt-1 grid grid-cols-3 gap-1.5">
-                {RISK_OPTIONS.map(v => (
-                  <Button key={v} type="button" size="sm"
-                    variant={riskPct === v ? 'default' : 'outline'}
-                    className="h-9 text-xs font-bold tabular-nums"
-                    onClick={() => setRiskPct(v)}>{v}%</Button>
-                ))}
-              </div>
+              <div className="mt-1"><RiskPicker value={riskPct} onChange={setRiskPct} /></div>
               <p className="text-xs text-red-400 mt-1 font-medium">Loss: −{fmt(lossAmt)}</p>
             </div>
 
@@ -705,14 +765,7 @@ export function KpiProjector({ fmt }: { fmt: (n: number) => string }) {
               </div>
               <div>
                 <Label className="text-xs">Risk / Trade</Label>
-                <div className="mt-1 grid grid-cols-3 gap-1">
-                  {RISK_OPTIONS.map(v => (
-                    <Button key={v} type="button" size="sm"
-                      variant={riskPct === v ? 'default' : 'outline'}
-                      className="h-9 px-1 text-[11px] font-bold tabular-nums"
-                      onClick={() => setRiskPct(v)}>{v}%</Button>
-                  ))}
-                </div>
+                <div className="mt-1"><RiskPicker value={riskPct} onChange={setRiskPct} compact /></div>
               </div>
             </div>
             <div className="grid grid-cols-2 gap-2">
@@ -1046,14 +1099,7 @@ function PlanComparison({ fmt, plans, setPlans }: CompareProps) {
             </div>
             <div>
               <Label className="text-xs">Risk / Trade</Label>
-              <div className="mt-1 grid grid-cols-3 gap-1">
-                {RISK_OPTIONS.map(v => (
-                  <Button key={v} type="button" size="sm"
-                    variant={frisk === v ? 'default' : 'outline'}
-                    className="h-9 px-1 text-[11px] font-bold tabular-nums"
-                    onClick={() => setFrisk(v)}>{v}%</Button>
-                ))}
-              </div>
+              <div className="mt-1"><RiskPicker value={frisk} onChange={setFrisk} compact /></div>
             </div>
             <div>
               <Label className="text-xs">Trades / Month</Label>
