@@ -25,6 +25,8 @@ import {
   type PfAccount, type PfTrade, type PfNote,
 } from '@/lib/propfirm'
 import { TradeAnalytics } from '@/components/trade/TradeAnalytics'
+import { TradeDetailDialog } from '@/components/trade/TradeDetailDialog'
+import type { Trade } from '@/types'
 
 type TabId = 'ringkasan' | 'trade' | 'analisis' | 'jurnal'
 const TABS: { id: TabId; label: string; icon: React.ElementType }[] = [
@@ -71,7 +73,7 @@ function Bar({ pct, mode = 'risiko' }: { pct: number; mode?: 'risiko' | 'capaian
 const fmtTgl = (s: string) => new Date(s + 'T00:00:00').toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric' })
 
 export default function PropFirmPage() {
-  const { userId } = useStore()
+  const { userId, settings, saveSettings } = useStore()
   const [accounts, setAccounts] = useState<PfAccount[]>([])
   const [trades, setTrades] = useState<PfTrade[]>([])
   const [sel, setSel] = useState<string>('')
@@ -80,6 +82,13 @@ export default function PropFirmPage() {
   const [showAcc, setShowAcc] = useState<null | 'new' | PfAccount>(null)
   const [tab, setTab] = useState<TabId>('ringkasan')
   const [notes, setNotes] = useState<PfNote[]>([])
+  const [detail, setDetail] = useState<PfTrade | null>(null)
+
+  // filter riwayat
+  const [fHasil, setFHasil] = useState<'all' | 'win' | 'loss' | 'breakeven'>('all')
+  const [fStrat, setFStrat] = useState('all')
+  const [fPair, setFPair] = useState('all')
+  const [fTgl, setFTgl] = useState('')
 
   // form trade
   const [tDate, setTDate] = useState(todayISO())
@@ -95,6 +104,8 @@ export default function PropFirmPage() {
   const [tStruct, setTStruct] = useState<string>('')
   const [tShot, setTShot] = useState('')
   const [tOver, setTOver] = useState(false)
+  const [stratBaru, setStratBaru] = useState(false)
+  const [stratInput, setStratInput] = useState('')
   const [busy, setBusy] = useState(false)
 
   async function load() {
@@ -145,7 +156,64 @@ export default function PropFirmPage() {
     () => [...new Set(accTrades.map(t => t.strategy).filter((x): x is string => !!x))].sort(),
     [accTrades])
 
+  // Daftar dari Setting Jurnal DITAMBAH strategi yang pernah dipakai di akun ini.
+  // Tanpa penggabungan, trade lama yang strateginya sudah dihapus dari setelan
+  // akan kehilangan nilainya diam-diam begitu dibuka untuk diedit.
+  const daftarStrategi = useMemo(
+    () => [...new Set([...settings.strategies, ...strategiTerpakai])],
+    [settings.strategies, strategiTerpakai])
+
+  const pairTerpakai = useMemo(
+    () => [...new Set(accTrades.map(t => t.pair).filter((x): x is string => !!x))].sort(),
+    [accTrades])
+
+  const riwayat = useMemo(() => accTrades.filter(t => {
+    const hasil = t.result ?? resultOf(Number(t.pnl))
+    if (fHasil !== 'all' && hasil !== fHasil) return false
+    if (fPair !== 'all' && t.pair !== fPair) return false
+    if (fStrat === '__none' && t.strategy) return false
+    if (fStrat !== 'all' && fStrat !== '__none' && t.strategy !== fStrat) return false
+    if (fTgl && t.date !== fTgl) return false
+    return true
+  }), [accTrades, fHasil, fPair, fStrat, fTgl])
+
   const st = useMemo(() => acc ? hitungStatus(acc, accTrades) : null, [acc, accTrades])
+
+  // Dialog detail memakai bentuk Trade jurnal utama; di sini perubahannya
+  // dituliskan ke pf_trades. undefined → null karena Postgres tidak mengenal
+  // "tidak diisi": kolom yang dikosongkan harus benar-benar jadi null, bukan
+  // dilewati begitu saja sehingga nilai lamanya tertinggal.
+  async function simpanEdit(id: string, patch: Partial<Trade>) {
+    const n = (v: unknown) => (v === undefined || v === '' ? null : v)
+    const row = {
+      date: patch.date, pair: n(patch.pair), direction: patch.direction,
+      pnl: patch.pnl, result: patch.result,
+      entry_time: n(patch.entry_time), strategy: n(patch.strategy),
+      market_structure: n(patch.market_structure),
+      followed_plan: patch.followed_plan ?? null,
+      know_direction: patch.know_direction ?? null,
+      screenshot_url: n(patch.screenshot_url), note: n(patch.note),
+      is_overtrade: !!patch.is_overtrade,
+    }
+    const { data, error } = await createClient().from('pf_trades')
+      .update(row).eq('id', id).select('*').single()
+    if (error || !data) { toast.error(error?.message ?? 'Gagal menyimpan'); return }
+    const baru = data as PfTrade
+    setTrades(p => p.map(t => (t.id === id ? baru : t)))
+    setDetail(baru)
+    toast.success('Trade diperbarui')
+  }
+
+  // Strategi baru ditulis ke pengaturan jurnal, bukan disimpan lokal di halaman
+  // ini: daftarnya dipakai bersama jurnal utama, jadi menambah di satu tempat
+  // harus terlihat di keduanya.
+  function tambahStrategi(nama: string) {
+    const v = nama.trim()
+    if (!v) return
+    if (settings.strategies.some(x => x.toLowerCase() === v.toLowerCase())) { setTStrat(v); return }
+    saveSettings({ strategies: [...settings.strategies, v] })
+    setTStrat(v)
+  }
 
   async function addTrade(e: React.FormEvent) {
     e.preventDefault()
@@ -176,6 +244,12 @@ export default function PropFirmPage() {
   }
 
   async function delTrade(id: string) {
+    // Baris riwayat kini bisa diklik untuk membuka detail, jadi ikon hapus di
+    // ujungnya berjarak sangat dekat dengan aksi yang tidak berbahaya. Tanpa
+    // konfirmasi, satu klik meleset menghapus trade untuk selamanya.
+    const t = trades.find(x => x.id === id)
+    const label = t ? `${t.pair ?? 'trade'} ${fmtTgl(t.date)} (${usd(Number(t.pnl))})` : 'trade ini'
+    if (!confirm(`Hapus ${label}? Tindakan ini tidak bisa dibatalkan.`)) return
     const { error } = await createClient().from('pf_trades').delete().eq('id', id)
     if (error) { toast.error(error.message); return }
     setTrades(p => p.filter(t => t.id !== id))
@@ -368,12 +442,38 @@ export default function PropFirmPage() {
                       </div>
                     </div>
                     <div>
-                      <Label className="text-xs">Strategi</Label>
-                      <Input value={tStrat} onChange={e => setTStrat(e.target.value)} className="mt-1"
-                        placeholder="mis. breakout London" list="pf-strategi" />
-                      <datalist id="pf-strategi">
-                        {strategiTerpakai.map(x => <option key={x} value={x} />)}
-                      </datalist>
+                      <Label className="text-xs flex items-center justify-between">
+                        Strategi
+                        <button type="button" onClick={() => setStratBaru(v => !v)}
+                          className="text-[10px] text-primary hover:underline font-medium">
+                          {stratBaru ? 'pilih dari daftar' : '+ strategi baru'}
+                        </button>
+                      </Label>
+                      {stratBaru ? (
+                        // Strategi baru masuk ke Setting Jurnal, jadi langsung
+                        // tersedia juga di jurnal utama — satu daftar, bukan dua.
+                        <div className="mt-1 flex gap-1.5">
+                          <Input value={stratInput} onChange={e => setStratInput(e.target.value)}
+                            placeholder="mis. Breakout London" className="flex-1"
+                            onKeyDown={e => {
+                              if (e.key === 'Enter') {
+                                e.preventDefault()
+                                tambahStrategi(stratInput); setStratInput(''); setStratBaru(false)
+                              }
+                            }} />
+                          <Button type="button" size="sm" variant="outline" className="h-9 shrink-0"
+                            onClick={() => { tambahStrategi(stratInput); setStratInput(''); setStratBaru(false) }}>
+                            Tambah
+                          </Button>
+                        </div>
+                      ) : (
+                        <Select value={tStrat || undefined} onValueChange={v => setTStrat(v ?? '')}>
+                          <SelectTrigger className="mt-1"><SelectValue placeholder="Pilih strategi" /></SelectTrigger>
+                          <SelectContent>
+                            {daftarStrategi.map(x => <SelectItem key={x} value={x}>{x}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      )}
                     </div>
                     <div>
                       <Label className="text-xs">Struktur market</Label>
@@ -413,42 +513,99 @@ export default function PropFirmPage() {
               </div>
               <div className="lg:col-span-2 space-y-4">
               <Card>
-                <CardHeader className="pb-2"><CardTitle className="text-sm">Riwayat Trade</CardTitle></CardHeader>
+                <CardHeader className="pb-3 space-y-3">
+                  <CardTitle className="text-sm flex items-center justify-between gap-2">
+                    <span>Riwayat Trade</span>
+                    <span className="text-[11px] font-normal text-muted-foreground">
+                      {riwayat.length === accTrades.length
+                        ? `${accTrades.length} trade`
+                        : `${riwayat.length} dari ${accTrades.length}`}
+                    </span>
+                  </CardTitle>
+                  {accTrades.length > 0 && (
+                    <div className="flex flex-wrap gap-1.5">
+                      {fTgl && (
+                        <Button type="button" size="sm" variant="secondary" className="h-7 text-[11px] px-2.5 gap-1"
+                          onClick={() => setFTgl('')}>
+                          {fmtTgl(fTgl)} <XIcon size={11} />
+                        </Button>
+                      )}
+                      {(['all', 'win', 'loss', 'breakeven'] as const).map(h => (
+                        <Button key={h} type="button" size="sm"
+                          variant={fHasil === h ? 'default' : 'outline'}
+                          className="h-7 text-[11px] px-2.5"
+                          onClick={() => setFHasil(h)}>
+                          {h === 'all' ? 'Semua' : h === 'win' ? 'Win' : h === 'loss' ? 'Loss' : 'BE'}
+                        </Button>
+                      ))}
+                      {pairTerpakai.length > 1 && (
+                        <Select value={fPair} onValueChange={v => setFPair(v ?? 'all')}>
+                          <SelectTrigger className="h-7 w-auto min-w-24 text-[11px]"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">Semua pair</SelectItem>
+                            {pairTerpakai.map(x => <SelectItem key={x} value={x}>{x}</SelectItem>)}
+                          </SelectContent>
+                        </Select>
+                      )}
+                      {strategiTerpakai.length > 0 && (
+                        <Select value={fStrat} onValueChange={v => setFStrat(v ?? 'all')}>
+                          <SelectTrigger className="h-7 w-auto min-w-28 text-[11px]"><SelectValue /></SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="all">Semua strategi</SelectItem>
+                            {strategiTerpakai.map(x => <SelectItem key={x} value={x}>{x}</SelectItem>)}
+                            <SelectItem value="__none">(tanpa strategi)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </div>
+                  )}
+                </CardHeader>
                 <CardContent className="p-0">
                   {accTrades.length === 0 ? (
                     <p className="text-xs text-muted-foreground text-center py-10">Belum ada trade di akun ini.</p>
+                  ) : riwayat.length === 0 ? (
+                    <p className="text-xs text-muted-foreground text-center py-10">Tidak ada trade yang cocok dengan filter.</p>
                   ) : (
-                    <div className="max-h-72 overflow-y-auto">
+                    <div className="max-h-[30rem] overflow-y-auto">
                       <table className="w-full text-xs">
                         <thead className="sticky top-0 bg-card border-b border-border/50 z-10">
                           <tr className="text-muted-foreground">
                             <th className="text-left px-4 py-2 font-medium">Tanggal</th>
                             <th className="text-left px-3 py-2 font-medium">Pair</th>
+                            <th className="text-left px-3 py-2 font-medium hidden sm:table-cell">Strategi</th>
                             <th className="text-left px-3 py-2 font-medium">Arah</th>
-                            <th className="text-right px-3 py-2 font-medium">RR</th>
+                            <th className="text-right px-3 py-2 font-medium hidden sm:table-cell">RR</th>
                             <th className="text-right px-3 py-2 font-medium">P&amp;L</th>
                             <th className="w-8 px-2 py-2" />
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-border/30">
-                          {accTrades.map(t => (
-                            <tr key={t.id} className="hover:bg-muted/20 group">
+                          {riwayat.map(t => (
+                            // Seluruh baris membuka detail. Tombol hapus di ujung
+                            // menahan klik-nya sendiri supaya tidak ikut membuka.
+                            <tr key={t.id} onClick={() => setDetail(t)}
+                              className="hover:bg-muted/20 group cursor-pointer">
                               <td className="px-4 py-2">
-                                <div>{fmtTgl(t.date)}</div>
-                                {t.note && <div className="text-[10px] text-muted-foreground/60 max-w-[180px] truncate">{t.note}</div>}
+                                <div className="flex items-center gap-1.5">
+                                  {fmtTgl(t.date)}
+                                  {t.screenshot_url && <ImageIcon size={11} className="text-muted-foreground/50 shrink-0" />}
+                                  {t.is_overtrade && <span className="text-[9px] font-bold text-orange-400">OT</span>}
+                                </div>
+                                {t.entry_time && <div className="text-[10px] text-muted-foreground/60">{t.entry_time}</div>}
                               </td>
                               <td className="px-3 py-2 text-muted-foreground">{t.pair ?? '—'}</td>
+                              <td className="px-3 py-2 text-muted-foreground hidden sm:table-cell max-w-[9rem] truncate">{t.strategy ?? '—'}</td>
                               <td className="px-3 py-2">
                                 <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${t.direction === 'short' ? 'bg-red-500/10 text-red-400' : 'bg-emerald-500/10 text-emerald-400'}`}>
                                   {t.direction === 'short' ? 'SHORT' : 'LONG'}
                                 </span>
                               </td>
-                              <td className="px-3 py-2 text-right text-muted-foreground tabular-nums">{t.rr ? `1:${t.rr}` : '—'}</td>
+                              <td className="px-3 py-2 text-right text-muted-foreground tabular-nums hidden sm:table-cell">{t.rr ? `1:${t.rr}` : '—'}</td>
                               <td className={`px-3 py-2 text-right font-bold tabular-nums ${Number(t.pnl) >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                                 {Number(t.pnl) >= 0 ? '+' : ''}{usd(Number(t.pnl))}
                               </td>
                               <td className="px-2 py-2 text-right">
-                                <button onClick={() => delTrade(t.id)} aria-label="Hapus trade"
+                                <button onClick={e => { e.stopPropagation(); delTrade(t.id) }} aria-label="Hapus trade"
                                   className="text-muted-foreground/40 hover:text-red-400 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-all">
                                   <Trash2 size={13} />
                                 </button>
@@ -558,8 +715,13 @@ export default function PropFirmPage() {
                             const rugi = Math.max(0, -h.pnl)
                             const pakai = batas > 0 ? rugi / batas * 100 : 0
                             return (
-                              <tr key={h.date} className="hover:bg-muted/20">
-                                <td className="px-4 py-2">{fmtTgl(h.date)}</td>
+                              // Klik satu hari → langsung ke daftar trade hari itu.
+                              // Melihat "hari ini rugi 3%" tanpa bisa membuka
+                              // trade-nya berarti angka itu berhenti sebagai
+                              // laporan, bukan sesuatu yang bisa ditelusuri.
+                              <tr key={h.date} className="hover:bg-muted/20 cursor-pointer"
+                                onClick={() => { setFTgl(h.date); setFHasil('all'); setTab('trade') }}>
+                                <td className="px-4 py-2 underline decoration-dotted decoration-muted-foreground/30 underline-offset-4">{fmtTgl(h.date)}</td>
                                 <td className="px-3 py-2 text-right text-muted-foreground">{h.trades}</td>
                                 <td className={`px-3 py-2 text-right font-bold tabular-nums ${h.pnl >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                                   {h.pnl >= 0 ? '+' : ''}{usd(h.pnl)}
@@ -597,6 +759,15 @@ export default function PropFirmPage() {
           )}
         </>
       )}
+
+      <TradeDetailDialog
+        trade={detail ? asTrades([detail])[0] : null}
+        open={!!detail}
+        onClose={() => setDetail(null)}
+        onDelete={id => { void delTrade(id); setDetail(null) }}
+        onSave={simpanEdit}
+        fmt={usd}
+        currency="USD" />
 
       {showAcc && (
         <AccSheet

@@ -16,9 +16,10 @@ import { AutoTextarea } from '@/components/ui/auto-textarea'
 import { useStore } from '@/lib/store'
 import {
   TrendingUp, TrendingDown, ExternalLink, Trash2, Check, X, Clock, Calendar,
-  ImageOff, Loader2, AlertTriangle, ChevronDown, ArrowLeftRight, Pencil, ZoomIn,
+  ImageOff, Loader2, AlertTriangle, ChevronDown, ArrowLeftRight, Pencil, ZoomIn, Upload,
 } from 'lucide-react'
-import type { Trade } from '@/types'
+import { toast } from '@/lib/toast'
+import type { Trade, AppSettings } from '@/types'
 
 // ── Types & helpers ────────────────────────────────────────────────────────────
 
@@ -319,12 +320,16 @@ function Tog({ active, onClick, activeClass, children }: {
 
 // ── Inner component (all logic) ───────────────────────────────────────────────
 
-function Inner({ t, onClose, onDelete, fmt }: {
+function Inner({ t, onClose, onDelete, fmt, onSave, currency }: {
   t: Trade; onClose: () => void; onDelete: (id: string) => void; fmt: (n: number) => string
+  onSave?: (id: string, patch: Partial<Trade>) => void | Promise<void>
+  currency?: AppSettings['currency']
 }) {
   const { updateTrade, settings } = useStore()
+  const mataUang = currency ?? settings.currency
   const [editing, setEditing] = useState(false)
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null)
+  const [uploading, setUploading] = useState(false)
   const [ef, setEf] = useState<EditForm>(() => toEditForm(t))
 
   useEffect(() => {
@@ -337,16 +342,22 @@ function Inner({ t, onClose, onDelete, fmt }: {
     setEf(p => ({ ...p, [k]: v }))
   }
 
-  function handleSave() {
+  async function handleSave() {
     const pnlVal = Number(ef.pnl)
-    if (!pnlVal || isNaN(pnlVal) || pnlVal <= 0) return
-    updateTrade(t.id, {
+    // Breakeven memang bernilai 0 — menolaknya membuat tombol Simpan diam saja
+    // tanpa alasan. Yang benar-benar tidak sah hanyalah nilai negatif atau bukan
+    // angka; tandanya sudah ditentukan oleh pilihan Result.
+    if (isNaN(pnlVal) || pnlVal < 0 || (pnlVal === 0 && ef.result !== 'breakeven')) {
+      toast.error(ef.result === 'breakeven' ? 'P&L tidak sah' : 'Isi P&L lebih dari 0')
+      return
+    }
+    const patch: Partial<Trade> = {
       pair:             ef.pair,
       date:             ef.date,
       entry_time:       ef.entry_time || undefined,
       direction:        ef.direction,
       result:           ef.result,
-      pnl:              ef.result === 'loss' ? -Math.abs(pnlVal) : Math.abs(pnlVal),
+      pnl:              ef.result === 'breakeven' ? 0 : ef.result === 'loss' ? -Math.abs(pnlVal) : Math.abs(pnlVal),
       strategy:         ef.strategy || undefined,
       market_structure: ef.market_structure || undefined,
       followed_plan:    ef.followed_plan === 'yes' ? true : ef.followed_plan === 'no' ? false : undefined,
@@ -354,8 +365,30 @@ function Inner({ t, onClose, onDelete, fmt }: {
       screenshot_url:   ef.screenshot_url || undefined,
       note:             buildNote(ef.note, ef.ai_analysis) || undefined,
       is_overtrade:     ef.is_overtrade,
-    })
+    }
+    if (onSave) await onSave(t.id, patch)
+    else updateTrade(t.id, patch)
     setEditing(false)
+  }
+
+  // Upload gambar chart ke Supabase Storage, lalu simpan URL publiknya.
+  //
+  // Menempelkan link manual mensyaratkan gambarnya sudah ada di suatu tempat —
+  // padahal screenshot chart biasanya masih ada di komputer sendiri.
+  async function uploadGambar(file: File) {
+    setUploading(true)
+    try {
+      const { createClient } = await import('@/lib/supabase')
+      const sb = createClient()
+      const ext = file.name.split('.').pop() || 'png'
+      const path = `${Date.now()}-${Math.random().toString(36).slice(2)}.${ext}`
+      const { error } = await sb.storage.from('trade-screenshots').upload(path, file, { upsert: true })
+      if (error) { toast.error('Upload gagal: ' + error.message); return }
+      set('screenshot_url', sb.storage.from('trade-screenshots').getPublicUrl(path).data.publicUrl)
+      toast.success('Gambar terupload')
+    } finally {
+      setUploading(false)
+    }
   }
 
   const { catatan, analisa } = parseNote(t.note)
@@ -466,8 +499,9 @@ function Inner({ t, onClose, onDelete, fmt }: {
 
       {/* P&L */}
       <div className="space-y-1.5">
-        <Label className="text-[10px] uppercase tracking-widest font-semibold text-muted-foreground/60">P&L ({settings.currency})</Label>
-        <CurrencyInput value={ef.pnl} onChange={v => set('pnl', v)} placeholder="150.000" />
+        <Label className="text-[10px] uppercase tracking-widest font-semibold text-muted-foreground/60">P&L ({mataUang})</Label>
+        <CurrencyInput value={ef.pnl} onChange={v => set('pnl', v)} currency={mataUang}
+          placeholder={mataUang === 'IDR' ? '150.000' : '250'} />
         <p className="text-[10px] text-muted-foreground/60">Angka positif — tanda ± otomatis dari Result</p>
       </div>
 
@@ -512,14 +546,26 @@ function Inner({ t, onClose, onDelete, fmt }: {
         </div>
       </div>
 
-      {/* Screenshot URL */}
+      {/* Screenshot: upload file atau tempel link */}
       <div className="space-y-1.5">
-        <Label className="text-[10px] uppercase tracking-widest font-semibold text-muted-foreground/60">Screenshot URL</Label>
-        <Input
-          placeholder="https://www.tradingview.com/x/…"
-          value={ef.screenshot_url}
-          onChange={e => set('screenshot_url', e.target.value)}
-        />
+        <Label className="text-[10px] uppercase tracking-widest font-semibold text-muted-foreground/60">Screenshot</Label>
+        <div className="flex gap-2">
+          <Input
+            placeholder="https://www.tradingview.com/x/…"
+            value={ef.screenshot_url}
+            onChange={e => set('screenshot_url', e.target.value)}
+          />
+          <label className={`shrink-0 inline-flex items-center gap-1.5 h-9 px-3 rounded-md border border-border/60 text-xs font-medium transition-colors
+            ${uploading ? 'opacity-60' : 'cursor-pointer hover:bg-muted/50'}`}>
+            {uploading ? <Loader2 size={13} className="animate-spin" /> : <Upload size={13} />}
+            {uploading ? 'Mengunggah…' : 'Upload'}
+            <input type="file" accept="image/*" className="hidden" disabled={uploading}
+              onChange={e => { const f = e.target.files?.[0]; if (f) void uploadGambar(f); e.target.value = '' }} />
+          </label>
+        </div>
+        {ef.screenshot_url && (
+          <img src={ef.screenshot_url} alt="" className="rounded-lg border border-border/40 max-h-40 w-full object-contain bg-muted/20" />
+        )}
       </div>
 
       {/* Catatan */}
@@ -667,16 +713,24 @@ type Props = {
   onClose: () => void
   onDelete: (id: string) => void
   fmt: (n: number) => string
+  /**
+   * Ke mana perubahan disimpan. Kosong = tabel `trades` jurnal utama lewat store.
+   * Jurnal prop firm mengisinya untuk menulis ke `pf_trades` — tampilan dan form
+   * editnya sama persis, hanya tujuan simpannya yang berbeda.
+   */
+  onSave?: (id: string, patch: Partial<Trade>) => void | Promise<void>
+  /** Paksa mata uang. Kosong = ikut pengaturan jurnal. Prop firm selalu USD. */
+  currency?: AppSettings['currency']
 }
 
-export function TradeDetailDialog({ trade, open, onClose, onDelete, fmt }: Props) {
+export function TradeDetailDialog({ trade, open, onClose, onDelete, fmt, onSave, currency }: Props) {
   return (
     <Dialog open={open} onOpenChange={v => !v && onClose()}>
       <DialogContent className="max-w-2xl max-h-[92vh] overflow-y-auto">
         <DialogHeader className="sr-only">
           <DialogTitle>{trade?.pair ?? 'Trade Detail'}</DialogTitle>
         </DialogHeader>
-        {trade && <Inner t={trade} onClose={onClose} onDelete={onDelete} fmt={fmt} />}
+        {trade && <Inner t={trade} onClose={onClose} onDelete={onDelete} fmt={fmt} onSave={onSave} currency={currency} />}
       </DialogContent>
     </Dialog>
   )
