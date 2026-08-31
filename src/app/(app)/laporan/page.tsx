@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useStore } from '@/lib/store'
+import { AccountScope } from '@/components/layout/AccountScope'
 import { useCurrency } from '@/hooks/useCurrency'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -35,7 +36,7 @@ function fmtWeekLabel(monday: Date, sunday: Date) {
 }
 
 export default function LaporanPage() {
-  const { trades } = useStore()
+  const { scopedTrades: trades } = useStore()
   const fmt = useCurrency()
   const [weekOffset, setWeekOffset] = useState(0)
 
@@ -88,6 +89,8 @@ export default function LaporanPage() {
 
   return (
     <div className="space-y-5 max-w-5xl">
+      <AccountScope />
+
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>

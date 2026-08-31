@@ -2,6 +2,7 @@
 
 import { useState, useMemo } from 'react'
 import { useStore } from '@/lib/store'
+import { AccountScope } from '@/components/layout/AccountScope'
 import { useCurrency } from '@/hooks/useCurrency'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
@@ -36,7 +37,10 @@ const displayDate = (s: string) =>
   new Date(s + 'T00:00:00').toLocaleDateString('id-ID', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })
 
 export default function JournalPage() {
-  const { journalNotes, saveJournal, deleteJournal, trades } = useStore()
+  // Catatan harian sendiri tidak terikat akun (satu hari = satu refleksi), tapi
+  // ringkasan trade yang ditampilkan di sebelahnya harus ikut akun yang dibuka —
+  // kalau tidak, catatan akun A tampil bersanding dengan trade akun B.
+  const { journalNotes, saveJournal, deleteJournal, scopedTrades: trades } = useStore()
   const fmt = useCurrency()
   const [selectedDate, setSelectedDate] = useState(fmtDate(new Date()))
   const [content, setContent] = useState('')
@@ -90,6 +94,8 @@ export default function JournalPage() {
 
   return (
     <div className="space-y-6 max-w-5xl">
+      <AccountScope />
+
       {/* Header + stats */}
       <div className="flex items-start justify-between gap-4 flex-wrap">
         <div>

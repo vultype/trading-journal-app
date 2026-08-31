@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { useStore } from '@/lib/store'
+import { AccountScope } from '@/components/layout/AccountScope'
 import { useCurrency } from '@/hooks/useCurrency'
 import { useT } from '@/lib/i18n'
 import { Card, CardContent } from '@/components/ui/card'
@@ -132,7 +133,10 @@ function ToggleGroup({ value, onChange, options }: {
 }
 
 export default function TradesPage() {
-  const { trades, accounts, transfers, settings, addTrade, deleteTrade } = useStore()
+  // Daftar & statistik mengikuti akun yang sedang dipilih; `accounts` tanpa
+  // saringan tetap dibutuhkan agar trade masih bisa dicatat ke akun mana pun.
+  const { scopedTrades: trades, scopedTransfers: transfers, scopedAccounts: accounts,
+          accounts: semuaAkun, activeAccountId, settings, addTrade, deleteTrade } = useStore()
   const fmt = useCurrency()
   const t = useT()
   // Basis equity untuk hitung %change per trade (saldo awal + deposit − withdraw)
@@ -160,7 +164,15 @@ export default function TradesPage() {
   const [filterMaxLoss, setFilterMaxLoss]     = useState('')
   const [showAdvanced, setShowAdvanced]       = useState(false)
 
-  const tradingAccounts = accounts   // semua akun sekarang akun broker/trading
+  const tradingAccounts = semuaAkun   // semua akun sekarang akun broker/trading
+
+  // Saat satu akun sedang dibuka, trade baru masuk ke akun itu. Membiarkannya
+  // bebas dipilih membuat trade bisa tersimpan ke akun lain lalu langsung hilang
+  // dari daftar — tersimpan benar, tapi terlihat seperti gagal tersimpan.
+  const akunTerkunci = activeAccountId !== 'ALL'
+  const akunTujuan = akunTerkunci
+    ? activeAccountId
+    : (form.account_id || tradingAccounts[0]?.id || '')
   const allPairs = useMemo(() => [...new Set(trades.map(t => t.pair))].sort(), [trades])
   const allStrategies = useMemo(() => {
     const fromTrades = trades.map(t => t.strategy).filter(Boolean) as string[]
@@ -191,7 +203,7 @@ export default function TradesPage() {
     if (!form.pnl || isNaN(pnlVal) || pnlVal <= 0) return
 
     addTrade({
-      account_id:       form.account_id || tradingAccounts[0]?.id || '',
+      account_id:       akunTujuan,
       date:             form.date,
       entry_time:       form.entry_time || undefined,
       pair:             form.pair,
@@ -282,10 +294,12 @@ export default function TradesPage() {
   const losses       = normalTrades.filter(t => t.result === 'loss').length
   const totalPnl     = trades.reduce((s, t) => s + t.pnl, 0)
 
-  const selectedAccount = tradingAccounts.find(a => a.id === form.account_id) || tradingAccounts[0]
+  const selectedAccount = tradingAccounts.find(a => a.id === akunTujuan) || tradingAccounts[0]
 
   return (
     <div className="space-y-6 max-w-6xl">
+
+      <AccountScope />
 
       {/* Header */}
       <div className="flex items-start justify-between">
@@ -354,6 +368,12 @@ export default function TradesPage() {
               {tradingAccounts.length > 1 && (
                 <div className="space-y-1.5">
                   <Label className="text-xs text-muted-foreground">Trading Account</Label>
+                  {akunTerkunci ? (
+                    <div className="flex items-center gap-2 rounded-md border border-border/60 px-3 h-9 text-sm">
+                      <span className="font-medium truncate">{selectedAccount?.name}</span>
+                      <span className="text-[11px] text-muted-foreground ml-auto shrink-0">akun yang sedang dibuka</span>
+                    </div>
+                  ) : (
                   <Select value={selectedAccount?.id} onValueChange={v => set('account_id', v ?? '')}>
                     <SelectTrigger className="w-full">
                       <SelectValue>{selectedAccount?.name || 'Select account'}</SelectValue>
@@ -364,6 +384,7 @@ export default function TradesPage() {
                       ))}
                     </SelectContent>
                   </Select>
+                  )}
                 </div>
               )}
 

@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { useStore } from '@/lib/store'
+import { AccountScope } from '@/components/layout/AccountScope'
 import { calcStats, buildEquityCurve, formatCurrency } from '@/lib/calculations'
 import { useT } from '@/lib/i18n'
 import { EquityCurve } from '@/components/charts/EquityCurve'
@@ -159,7 +160,11 @@ function OnboardingChecklist({ steps }: { steps: { done: boolean; label: string;
 }
 
 export default function DashboardPage() {
-  const { trades, transfers, accounts, journalNotes, settings } = useStore()
+  // Angka di halaman ini mengikuti akun yang dipilih. accounts (tanpa saringan)
+  // tetap dipakai untuk checklist onboarding — "sudah punya akun broker?" adalah
+  // pertanyaan tentang seluruh akun, bukan tentang akun yang sedang dibuka.
+  const { scopedTrades: trades, scopedTransfers: transfers, scopedAccounts: accounts,
+          accounts: semuaAkun, journalNotes, settings } = useStore()
   const stats = calcStats(trades, transfers, accounts)
   const fmt = (n: number) => formatCurrency(n, settings.currency)
   const t = useT()
@@ -179,7 +184,7 @@ export default function DashboardPage() {
 
   const onboardSteps = [
     { done: !!settings.displayName,      label: 'Lengkapi profil',       href: '/settings' },
-    { done: accounts.length > 0,         label: 'Tambah akun broker',    href: '/settings' },
+    { done: semuaAkun.length > 0,        label: 'Tambah akun broker',    href: '/settings' },
     { done: trades.length > 0,           label: 'Catat trade pertama',   href: '/jurnal' },
     { done: (settings.targetBulanan ?? 0) > 0, label: 'Set target bulanan', href: '/settings' },
     { done: journalNotes.length > 0,     label: 'Tulis jurnal pertama',  href: '/journal' },
@@ -203,8 +208,10 @@ export default function DashboardPage() {
         </p>
       </div>
 
+      <AccountScope />
+
       {trades.length === 0 ? (
-        <FirstTradeCard accountId={accounts[0]?.id} />
+        <FirstTradeCard accountId={(accounts[0] ?? semuaAkun[0])?.id} />
       ) : (
         <>
           <OnboardingChecklist steps={onboardSteps} />

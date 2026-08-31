@@ -2,6 +2,7 @@
 
 import { useMemo, useState, useEffect } from 'react'
 import { useStore } from '@/lib/store'
+import { AccountScope } from '@/components/layout/AccountScope'
 import { useCurrency } from '@/hooks/useCurrency'
 import { TradeDetailDialog } from '@/components/trade/TradeDetailDialog'
 import { calcStats, buildEquityCurve, pnlByGroup, DAYS } from '@/lib/calculations'
@@ -182,12 +183,13 @@ function MetricRow({ icon: Icon, label, value, sub, tone }: MetricItem) {
 }
 
 export default function AnalisisPage() {
-  const { trades, transfers, deleteTrade, journalNotes, saveJournal, deleteJournal, isAdmin, settings } = useStore()
+  const { scopedTrades: trades, scopedTransfers: transfers, scopedAccounts: accounts,
+          deleteTrade, journalNotes, saveJournal, deleteJournal, isAdmin, settings } = useStore()
   const fmt   = useCurrency()
   // Overtrades excluded from all analytics — only affect equity curve
   const normalTrades = useMemo(() => trades.filter(t => !t.is_overtrade), [trades])
   const sorted = useMemo(() => [...trades].sort((a, b) => a.date.localeCompare(b.date)), [trades])
-  const stats  = useMemo(() => calcStats(trades, transfers), [trades, transfers])
+  const stats  = useMemo(() => calcStats(trades, transfers, accounts), [trades, transfers, accounts])
   const curve  = useMemo(() => buildEquityCurve(sorted), [sorted])
 
   const [calDayTrades, setCalDayTrades] = useState<Trade[] | null>(null)
@@ -260,11 +262,17 @@ export default function AnalisisPage() {
   const rating       = pfRating(pf)
 
   if (trades.length === 0) {
+    // Pemilih akun tetap ditampilkan. Tanpa itu, memilih akun yang belum ada
+    // tradenya membuat halaman jadi jalan buntu — tidak ada cara kembali ke akun
+    // lain selain menebak.
     return (
-      <div className="flex flex-col items-center justify-center h-64 text-muted-foreground space-y-2">
-        <Target size={32}/>
-        <p className="font-medium">Belum ada data trade</p>
-        <p className="text-sm">Catat trade dulu di menu Trade</p>
+      <div className="space-y-6 max-w-6xl">
+        <AccountScope />
+        <div className="flex flex-col items-center justify-center h-64 text-muted-foreground space-y-2">
+          <Target size={32}/>
+          <p className="font-medium">Belum ada data trade</p>
+          <p className="text-sm">Catat trade dulu di menu Trade</p>
+        </div>
       </div>
     )
   }
@@ -273,8 +281,10 @@ export default function AnalisisPage() {
     <div className="space-y-6 max-w-6xl">
       <div>
         <h1 className="text-xl font-bold">Analisis</h1>
-        <p className="text-sm text-muted-foreground">{trades.length} trade · insight mendalam performa kamu</p>
+        <p className="text-sm text-muted-foreground">insight mendalam performa kamu</p>
       </div>
+
+      <AccountScope />
 
       <Tabs defaultValue="summary">
         {/* Navigasi utama — fokus point */}

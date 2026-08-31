@@ -1,6 +1,6 @@
 'use client'
 
-import { createContext, useContext, useState, useEffect, useCallback } from 'react'
+import { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react'
 import type { Account, Trade, Transfer, JournalNote, AppSettings } from '@/types'
 import { createClient } from '@/lib/supabase'
 import { toast } from '@/lib/toast'
@@ -40,7 +40,26 @@ type Store = {
   saveSettings: (s: Partial<AppSettings>) => void
   clearSyncError: () => void
   refetch: () => void
+
+  // ── Lingkup akun ────────────────────────────────────────────────────────
+  // Satu trader bisa memegang beberapa akun broker dengan modal, aturan, dan
+  // gaya yang berbeda. Menjumlahkan semuanya menghasilkan win rate dan kurva
+  // equity yang tidak menggambarkan akun mana pun — angka rata-rata dari dua
+  // hal yang berbeda.
+  //
+  // `trades`/`transfers`/`accounts` di atas TETAP berisi seluruh data (dipakai
+  // halaman Keuangan & Setting yang memang butuh total). Yang tersaring ada di
+  // `scoped*`, dan hanya halaman jurnal yang memakainya — pemisahan ini
+  // disengaja supaya tidak ada halaman yang diam-diam menampilkan sebagian data
+  // sambil menyebutnya total.
+  activeAccountId: string            // 'ALL' atau id akun
+  setActiveAccount: (id: string) => void
+  scopedTrades: Trade[]
+  scopedTransfers: Transfer[]
+  scopedAccounts: Account[]
 }
+
+const SCOPE_KEY = 'datalitiq.jurnal.akunAktif'
 
 const Ctx = createContext<Store | null>(null)
 
@@ -56,6 +75,12 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [transfers,    setTransfers]    = useState<Transfer[]>([])
   const [journalNotes, setJournalNotes] = useState<JournalNote[]>([])
   const [settings,     setSettings]     = useState<AppSettings>(DEFAULT_SETTINGS)
+  // Dibaca sekali saat mount. localStorage tidak ada di server, jadi nilai awal
+  // dihitung lewat fungsi agar tidak dijalankan saat render di server.
+  const [activeAccountId, setActiveAccountId] = useState<string>(() => {
+    if (typeof window === 'undefined') return 'ALL'
+    try { return localStorage.getItem(SCOPE_KEY) || 'ALL' } catch { return 'ALL' }
+  })
 
   // ── Auth state listener ──────────────────────────────────────────────
   useEffect(() => {
@@ -298,6 +323,25 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const clearSyncError = useCallback(() => setSyncError(null), [])
 
+  const setActiveAccount = useCallback((id: string) => {
+    setActiveAccountId(id)
+    try { localStorage.setItem(SCOPE_KEY, id) } catch { /* mode privat: pilihan cukup berlaku sesi ini */ }
+  }, [])
+
+  // Akun yang tersimpan bisa saja sudah dihapus. Diperiksa saat dipakai, bukan
+  // dibetulkan lewat efek: memperbaikinya belakangan berarti ada satu render
+  // yang menyaring dengan id hantu dan menampilkan "tidak ada trade".
+  const scopeId = accounts.some(a => a.id === activeAccountId) ? activeAccountId : 'ALL'
+  const scopedTrades = useMemo(
+    () => (scopeId === 'ALL' ? trades : trades.filter(t => t.account_id === scopeId)),
+    [trades, scopeId])
+  const scopedTransfers = useMemo(
+    () => (scopeId === 'ALL' ? transfers : transfers.filter(t => t.account_id === scopeId)),
+    [transfers, scopeId])
+  const scopedAccounts = useMemo(
+    () => (scopeId === 'ALL' ? accounts : accounts.filter(a => a.id === scopeId)),
+    [accounts, scopeId])
+
   return (
     <Ctx.Provider value={{
       loading, userId, userEmail, isAdmin: userEmail === ADMIN_EMAIL, logoUrl, updateLogo, syncError,
@@ -305,6 +349,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       addAccount, updateAccount, deleteAccount, addTrade, updateTrade, deleteTrade,
       addTransfer, deleteTransfer, saveJournal, deleteJournal, saveSettings,
       clearSyncError, refetch,
+      activeAccountId: scopeId, setActiveAccount, scopedTrades, scopedTransfers, scopedAccounts,
     }}>
       {children}
     </Ctx.Provider>
