@@ -50,8 +50,9 @@ export default function MappingPage() {
   const router = useRouter()
   const [candles, setCandles] = useState<Candle[]>([])
   const [context, setContext] = useState<Partial<Record<ContextTF, Candle[]>>>({})
+  const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [error, setError] = useState(false)
-  const [filter, setFilter] = useState<'all' | 'supply' | 'demand'>('all')
+  const [filter, setFilter] = useState<'all' | 'supply' | 'demand' | 'rbs'>('all')
   const [telegramTest, setTelegramTest] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   async function sendTelegramTest() {
     setTelegramTest('sending')
@@ -121,7 +122,7 @@ export default function MappingPage() {
   const last = candles.at(-1)
 
   const visible = zones.map(zone => ({ ...zone, key: `${zone.kind}:${candles[zone.index]?.t}` }))
-    .filter(zone => filter === 'all' || zone.kind === filter)
+    .filter(zone => filter === 'all' || (zone.rbs ? filter === 'rbs' : zone.kind === filter))
   const selectedZone = visible.find(zone => zone.key === selected)
   const distance = (low: number, high: number) => last ? Math.max(low - last.c, last.c - high, 0) : 0
   const cards = [
@@ -144,7 +145,7 @@ export default function MappingPage() {
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Koneksi feed terputus. Chart menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <MappingOverallBias userId={userId} onFocusZone={(kind, candleTime) => {
+        <MappingOverallBias onTarget={setActiveTarget} userId={userId} onFocusZone={(kind, candleTime) => {
           setFilter('all')
           setSelected(`${kind}:${candleTime}`)
           document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
@@ -187,13 +188,13 @@ export default function MappingPage() {
               <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
             </section>
             <div id="mapping-chart" className="grid scroll-mt-24 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
-              <MappingChart candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
+              <MappingChart target={activeTarget} candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
               <aside className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
                 <h2 className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona M5</h2>
                 <div className="flex gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
-                  {(['all', 'supply', 'demand'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
+                  {(['all', 'supply', 'demand', 'rbs'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
                     className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold ${filter === value ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}
-                    onClick={() => { setFilter(value); setSelected(null) }}>{value === 'all' ? 'Semua' : value === 'supply' ? 'Supply' : 'Demand'}</button>)}
+                    onClick={() => { setFilter(value); setSelected(null) }}>{value === 'all' ? 'Semua' : value === 'rbs' ? 'RBS' : value === 'supply' ? 'Supply' : 'Demand'}</button>)}
                 </div>
                 {visible.length ? (
                   <ul className="space-y-2">
@@ -203,7 +204,7 @@ export default function MappingPage() {
                       return <li key={zone.key}><button type="button" aria-pressed={active}
                         onClick={() => setSelected(active ? null : zone.key)}
                         className={`w-full rounded-lg border p-3 text-left ${active ? 'border-primary/60 bg-primary/10' : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.07]'}`}>
-                        <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.kind === 'supply' ? 'Supply' : 'Demand'}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
+                        <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.rbs ? 'RBS · Resistance menjadi support' : zone.kind === 'supply' ? 'Supply' : 'Demand'}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
                         <span className="mt-1 block text-sm font-bold tabular-nums">{price(zone.low)} – {price(zone.high)}</span>
                         <span className="mt-1 block text-xs text-white/55">{gap === 0 ? 'Di dalam zona' : `${price(gap)} poin ke zona`}</span>
                       </button></li>

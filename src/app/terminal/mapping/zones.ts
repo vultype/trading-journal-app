@@ -1,5 +1,5 @@
 export type Candle = { t: number; o: number; h: number; l: number; c: number }
-type Zone = { index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
+type Zone = { rbs?: boolean; index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
 
 export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
   const offset = Math.max(0, candles.length - 90)
@@ -7,21 +7,23 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
   if (closed.length < 20) return []
   const latest = closed[closed.length - 1].c
   const result: Zone[] = []
-  const recent = closed.slice(-20)
-  const typicalRange = recent.reduce((sum, bar) => sum + bar.h - bar.l, 0) / recent.length
-
   for (let i = closed.length - 4; i >= 2; i--) {
     const bar = closed[i]
     const neighbors = [closed[i - 2], closed[i - 1], closed[i + 1], closed[i + 2]]
     const later = closed.slice(i + 1)
     const next = later.slice(0, 3)
+    const baseline = closed.slice(Math.max(0, i - 14), i)
+    if (baseline.length < 5) continue
+    const typicalRange = baseline.reduce((sum, item) => sum + item.h - item.l, 0) / baseline.length
+    if (typicalRange <= 0 || bar.h === bar.l) continue
+    const departure = Math.max(typicalRange * 0.5, (bar.h - bar.l) * 0.2)
     const minWidth = Math.max((bar.h - bar.l) * 0.2, 0.01)
     const supplyFloor = Math.min(Math.max(bar.o, bar.c), bar.h - minWidth)
     const demandCeiling = Math.max(Math.min(bar.o, bar.c), bar.l + minWidth)
     const candidates: Zone[] = []
 
     if (latest <= bar.h && neighbors.every(b => b.h < bar.h) &&
-        next.some(b => b.c < supplyFloor - minWidth) && later.every(b => b.c <= bar.h)) {
+        next.some(b => b.c < supplyFloor - departure) && later.every(b => b.c <= bar.h)) {
       candidates.push({
         index: bar.index, kind: 'supply', low: supplyFloor, high: bar.h,
         priority: next.some(b => b.c <= supplyFloor - typicalRange) &&
@@ -29,7 +31,7 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
       })
     }
     if (latest >= bar.l && neighbors.every(b => b.l > bar.l) &&
-        next.some(b => b.c > demandCeiling + minWidth) && later.every(b => b.c >= bar.l)) {
+        next.some(b => b.c > demandCeiling + departure) && later.every(b => b.c >= bar.l)) {
       candidates.push({
         index: bar.index, kind: 'demand', low: bar.l, high: demandCeiling,
         priority: next.some(b => b.c >= demandCeiling + typicalRange) &&
@@ -37,13 +39,25 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
       })
     }
 
-    for (const zone of candidates) {
-      const sameKind = result.filter(existing => existing.kind === zone.kind)
-      if (sameKind.length < 2 && !sameKind.some(existing => existing.low <= zone.high && zone.low <= existing.high)) {
-        result.push(zone)
+    if (neighbors.every(b => b.h < bar.h)) {
+      const breakout = later.findIndex((b, j) => j >= 2 && b.c > bar.h + departure && b.c > b.o)
+      if (breakout >= 0) {
+        const after = later.slice(breakout + 1)
+        const retest = after.find(b => b.l <= bar.h && b.h >= supplyFloor && b.c > bar.h)
+        if (retest && after.every(b => b.c >= supplyFloor)) {
+          candidates.push({ index: retest.index, kind: 'demand', rbs: true, low: supplyFloor, high: bar.h, priority: false })
+        }
       }
     }
-    if (result.length === 4) break
+    for (const zone of candidates) {
+      result.push(zone)
+    }
   }
-  return result.map(zone => ({ ...zone, low: Number(zone.low.toFixed(2)), high: Number(zone.high.toFixed(2)) }))
+  const selected: Zone[] = []
+  for (const zone of result.sort((a,b) => Number(b.priority) - Number(a.priority) || b.index - a.index)) {
+    const group = selected.filter(other => other.kind === zone.kind && !!other.rbs === !!zone.rbs)
+    if (group.length < 2 && !group.some(other => other.low <= zone.high && zone.low <= other.high) &&
+        !selected.some(other => other.kind === zone.kind && other.index === zone.index)) selected.push(zone)
+  }
+  return selected.map(zone => ({ ...zone, low: Number(zone.low.toFixed(2)), high: Number(zone.high.toFixed(2)) }))
 }

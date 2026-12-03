@@ -76,7 +76,7 @@ export function marketStructure(candles: Candle[], left = 3, right = 3): Structu
   if (h.length < 2 || l.length < 2) return { label: 'Sideways', detail: 'swing belum jelas' }
   const hh = h[1] > h[0], hl = l[1] > l[0]
   if (hh && hl) return { label: 'Uptrend', detail: 'higher high & higher low' }
-  if (!hh && !hl) return { label: 'Downtrend', detail: 'lower high & lower low' }
+  if (h[1] < h[0] && l[1] < l[0]) return { label: 'Downtrend', detail: 'lower high & lower low' }
   return { label: 'Sideways', detail: 'swing campur / konsolidasi' }
 }
 

@@ -65,6 +65,12 @@ export function MappingSetupLog({ userId, completed }: {
   const storageKey = `datalitiq:mapping-log:v1:${userId}`
   const [rows, setRows] = useState<RecordRow[]>([])
   const [filter, setFilter] = useState<'Semua' | 'TP' | 'SL'>('Semua')
+  const [observation, setObservation] = useState('')
+  const [draft, setDraft] = useState('')
+  const noteKey = storageKey + ':observation'
+  useEffect(() => {
+    try { setObservation(localStorage.getItem(noteKey) ?? '') } catch { /* Storage unavailable */ }
+  }, [noteKey])
   const [limit, setLimit] = useState(10)
   const [saveFailed, setSaveFailed] = useState(false)
 
@@ -119,6 +125,20 @@ export function MappingSetupLog({ userId, completed }: {
           className="rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold hover:bg-white/10 disabled:opacity-40">Unduh CSV</button>
       </div>
       {saveFailed && <p role="status" className="mt-2 text-xs text-amber-300">Browser gagal menyimpan log. Unduh CSV sebelum menutup halaman.</p>}
+      <details className="mt-3 rounded-lg border border-white/10 p-3 text-xs">
+        <summary className="cursor-pointer font-semibold text-white/80">Catatan observasi manual</summary>
+        {observation && <p className="my-2 whitespace-pre-line text-white/70">{observation}</p>}
+        <form className="mt-2 flex gap-2" onSubmit={event => {
+          event.preventDefault()
+          if (!draft.trim()) return
+          const next = [observation, draft.trim()].filter(Boolean).join('\n')
+          try { localStorage.setItem(noteKey, next); setObservation(next); setDraft('') }
+          catch { setSaveFailed(true) }
+        }}>
+          <input aria-label="Observasi setup" placeholder="Tambah observasi di luar statistik" value={draft} onChange={event => setDraft(event.target.value)} className="min-w-0 flex-1 rounded bg-white/5 p-2" />
+          <button type="submit" disabled={!draft.trim()} className="px-2 text-primary">Simpan catatan</button>
+        </form>
+      </details>
       <dl className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
         {metrics.map(([label, value]) => <div key={label} className="rounded-lg border border-white/10 bg-white/[0.03] px-3 py-2">
           <dt className="text-xs text-white/60">{label}</dt><dd className="mt-1 font-bold tabular-nums text-white">{value}</dd>
