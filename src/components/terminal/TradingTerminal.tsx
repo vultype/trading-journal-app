@@ -23,6 +23,7 @@ import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones } from '@/app/terminal/mapping/zones'
+import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
 import { aiFetch } from '@/lib/ai-fetch'
@@ -955,18 +956,21 @@ function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, n
       const latest = feed.tf[timeframe].candles.at(-1)
       return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t <= 2 * BAR_MS[timeframe] + 60_000
     })
-  return scalpSetup({
-    m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: direction ?? m15.bias.label, regime,
-    blocked: news ? 'News Guard aktif' : !fresh ? 'Feed belum segar' : undefined,
-  })
+  return {
+    ...scalpSetup({
+      m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: direction ?? m15.bias.label, regime,
+      blocked: news ? 'News Guard aktif' : !fresh ? 'Feed belum segar' : undefined,
+    }),
+    fresh, regime,
+  }
 }
 
 const mappingSteps = [
   { label: 'Pantau', detail: 'Pantau zona M5 yang searah dengan struktur M15.' },
   { label: 'Siap', detail: 'Harga sudah dekat zona dan regime mendukung setup.' },
-  { label: 'Sinyal', detail: 'Candle M1 tertutup mengonfirmasi pemicu. Tinjau level sebelum mencatat posisi.' },
-  { label: 'Boleh entry', detail: 'Sinyal sudah Anda tinjau dan pemicu masih aktif. Catat harga aktual jika Anda sudah entry.' },
-  { label: 'Posisi jalan', detail: 'Posisi ini Anda catat secara manual pada halaman Mapping.' },
+  { label: 'Sinyal', detail: 'Harga menyentuh demand atau supply. Pantulan masih menunggu konfirmasi M1.' },
+  { label: 'Boleh entry', detail: 'Candle M1 menutup melewati high atau low candle sentuhan, searah struktur M15, dengan regime trending dan target tersedia.' },
+  { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
 export function MappingOverallBias({ onFocusZone }: {
@@ -982,9 +986,7 @@ export function MappingOverallBias({ onFocusZone }: {
     return terminalBias(live.data.tf, macro, cross, now)
   }, [live.data, macro, cross, now])
   const [inspectedStep, setInspectedStep] = useState<number | null>(null)
-  const [reviewedSignal, setReviewedSignal] = useState<string | null>(null)
-  const [entry, setEntry] = useState('')
-  const [position, setPosition] = useState<{ side: 'demand' | 'supply'; price: number; time: number } | null>(null)
+  const [tracking, setTracking] = useState<MappingSetup | null>(null)
   const closedM5 = live.data?.tf.M5.candles
   const closedM15 = live.data?.tf.M15.candles
   const bias = useMemo(() => confirmedScalpBias(closedM5 ?? [], closedM15 ?? []), [closedM5, closedM15])
@@ -993,17 +995,41 @@ export function MappingOverallBias({ onFocusZone }: {
   const setup = live.data
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, undefined, bias.direction)
     : null
-  const zone = setup?.zone
-  const zoneTime = zone ? live.mappingCandles[zone.index]?.t : undefined
-  const signalKey = setup?.signaled && setup.triggerAt !== undefined && zoneTime !== undefined
-    ? `${setup.triggerAt}:${setup.side}:${zoneTime}` : null
-  const reviewed = signalKey !== null && reviewedSignal === signalKey
-  const stage = position ? 4 : reviewed ? 3 : signalKey ? 2 : setup?.ready ? 1 : zone ? 0 : -1
-  const detailStep = mappingSteps[inspectedStep ?? Math.max(stage, 0)]
-  const entryPrice = Number(entry.trim().replace(',', '.'))
-  const validEntry = Number.isFinite(entryPrice) && entryPrice > 0
-  const positionSide = position?.side === 'demand' ? 'BUY' : 'SELL'
   const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
+  const allowEntry = !!setup?.fresh && setup.regime === 'trending' && !guard
+  const quotePrice = live.data?.price
+  const zones = useMemo(() => mapZones(live.mappingCandles).flatMap(zone => {
+    const candle = live.mappingCandles[zone.index]
+    return candle ? [{ ...zone, time: candle.t }] : []
+  }), [live.mappingCandles])
+  const fallbackLevels = useMemo(() => swingLevels(closedM15 ?? []), [closedM15])
+
+  useEffect(() => {
+    if (!quoteFresh || !quote || quotePrice === undefined) return
+    setTracking(previous => advanceMappingSetup(previous, {
+      quote: quotePrice, quoteAt: quote, now, zones, m1: live.m1, direction: bias.direction, allowEntry, fallbackLevels,
+    }))
+  }, [quoteFresh, quote, quotePrice, now, zones, live.m1, bias.direction, allowEntry, fallbackLevels])
+
+  const candidate = setup?.zone
+  const zone = tracking?.zone ?? candidate
+  const zoneTime = tracking?.zone.time ?? (candidate ? live.mappingCandles[candidate.index]?.t : undefined)
+  const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
+  const position = tracking && 'entry' in tracking ? tracking : null
+  const stage = position ? 4 : tracking?.status === 'confirmed' ? 3 : tracking?.status === 'touched' ? 2 : setup?.ready ? 1 : zone ? 0 : -1
+  const detailStep = mappingSteps[inspectedStep ?? Math.max(stage, 0)]
+  const positionSide = position?.zone.kind === 'demand' ? 'BUY' : 'SELL'
+  const progress = position ? tracking?.status === 'target' ? 100 : tracking?.status === 'stopped' ? 0 :
+    clamp(((quotePrice ?? position.entry) - position.entry) / (position.target - position.entry) * 100, 0, 100) : 0
+  const gap = zone && quotePrice !== undefined ? Math.max(zone.low - quotePrice, quotePrice - zone.high, 0) : null
+  const title = tracking?.status === 'target' ? 'TP tercapai' : tracking?.status === 'stopped' ? 'Setup batal' :
+    position ? 'Posisi jalan' : !quoteFresh ? 'Menunggu data' : guard && stage < 2 ? 'Ditahan' : stage < 0 ? 'Tenang' : mappingSteps[stage].label
+  const waiting = guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
+    ? !allowEntry ? 'Zona tersentuh. Tunggu feed segar dan regime M15 trending.' :
+      bias.direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
+        ? 'Zona tersentuh. Tunggu struktur M15 searah.' : 'Tunggu close M1 melewati candle sentuhan dan adanya target.'
+    : tracking?.status === 'confirmed' ? 'Menunggu harga berikutnya untuk memulai simulasi.' :
+      setup?.reason ?? 'Menunggu data candle M5, M15, H1, dan M1.'
   const updateTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString('id-ID', {
     timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit',
   })
@@ -1016,7 +1042,7 @@ export function MappingOverallBias({ onFocusZone }: {
           {quote && <span className="text-xs tabular-nums text-white/55">{quoteFresh ? 'Update' : 'Harga terakhir'} {updateTime(quote)} WIB</span>}
         </div>
         <h2 id="mapping-setup-title" className="mt-1 text-2xl font-bold tracking-tight text-white" role="status">
-          {position ? 'Posisi jalan' : guard ? 'Ditahan' : !quoteFresh ? 'Menunggu data' : stage < 0 ? 'Tenang' : mappingSteps[stage].label}
+          {title}
         </h2>
         <div className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2" role="group" aria-label="Tahapan setup">
           {mappingSteps.map(({ label }, index) => (
@@ -1029,38 +1055,23 @@ export function MappingOverallBias({ onFocusZone }: {
         </div>
         <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-sm text-white/75">
           {inspectedStep !== null ? <p>{detailStep.detail}</p> : position
-            ? <p><b className="text-white">{positionSide} · {f2(position.price)}</b> · dicatat {updateTime(position.time)} WIB</p>
-            : <p><b className="text-white">{reviewed ? 'Sinyal ditinjau' : 'Yang ditunggu'}</b> · {
-              guard ? `News Guard aktif · ${guard.title}` : reviewed ? 'Masukkan harga aktual jika Anda sudah entry.' :
-              setup?.reason ?? 'Menunggu data candle M5, M15, H1, dan M1.'
-            }</p>}
-          {!position && zone && zoneTime !== undefined && <button type="button"
+            ? <p><b className="text-white">{positionSide} simulasi</b> · mulai {updateTime(position.enteredAt)} WIB{!quoteFresh && !finished ? ' · pembaruan harga tertunda' : ''}</p>
+            : <p><b className="text-white">{stage === 2 ? 'Zona tersentuh' : 'Yang ditunggu'}</b> · {waiting}</p>}
+          {zone && zoneTime !== undefined && <button type="button"
             onClick={() => onFocusZone(zone.kind, zoneTime)}
             className="mt-2 inline-flex min-h-8 items-center gap-1.5 text-xs font-semibold text-primary hover:underline">
             <Crosshair size={13} /> Lihat {zone.kind} {f2(zone.low)}–{f2(zone.high)} di chart
-            <span className="font-normal text-white/60">· {zone.distance === 0 ? 'Dalam zona' : `${f2(zone.distance)} poin`}</span>
+            {gap !== null && <span className="font-normal text-white/60">· {gap === 0 ? 'Dalam zona' : `${f2(gap)} poin`}</span>}
           </button>}
-        </div>
-        <div className="mt-3 flex flex-wrap items-end gap-2">
-          {position ? <button type="button" onClick={() => { setPosition(null); setReviewedSignal(null) }}
-            className="rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold hover:bg-white/10">Akhiri pencatatan</button>
-            : reviewed && zone ? <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
-              event.preventDefault()
-              if (!validEntry || !quoteFresh || guard) return
-              setPosition({ side: zone.kind, price: entryPrice, time: Date.now() })
-              setEntry('')
-              setInspectedStep(null)
-            }}>
-              <label className="text-xs text-white/70">Harga entry aktual
-                <input inputMode="decimal" value={entry} onChange={event => setEntry(event.target.value)}
-                  className="mt-1 block w-36 rounded-lg border border-white/15 bg-black/25 px-3 py-2 text-white" />
-              </label>
-              <button type="submit" disabled={!validEntry || !quoteFresh}
-                className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground disabled:opacity-40">Catat posisi</button>
-            </form> : signalKey && quoteFresh && <button type="button" onClick={() => {
-              setReviewedSignal(signalKey)
-              setInspectedStep(null)
-            }} className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground">Tinjau sinyal</button>}
+          {position && <div className="mt-3 space-y-2">
+            <div className="flex flex-wrap justify-between gap-2 text-xs tabular-nums">
+              <span>Mulai {f2(position.entry)}</span><span>TP {f2(position.target)} · {position.targetSource}</span><span>Batal {f2(position.stop)}</span>
+            </div>
+            <div className="flex items-center gap-3">
+              <progress className="h-2 w-full accent-primary" aria-label="Perjalanan ke target" value={progress} max={100} />
+              <span className="shrink-0 text-xs font-bold tabular-nums">{Math.round(progress)}%</span>
+            </div>
+          </div>}
         </div>
       </section>
       <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">

@@ -1,0 +1,76 @@
+import type { Candle } from './zones'
+
+export type SetupZone = { kind: 'demand' | 'supply'; low: number; high: number; time: number }
+type Touch = { zone: SetupZone; touchedAt: number }
+type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string }
+type Position = EntryPlan & { entry: number; enteredAt: number }
+export type MappingSetup =
+  | ({ status: 'touched' } & Touch)
+  | ({ status: 'confirmed' } & EntryPlan)
+  | ({ status: 'running' } & Position)
+  | ({ status: 'target' | 'stopped'; endedAt: number } & Position)
+
+const minute = 60_000
+
+export function advanceMappingSetup(
+  previous: MappingSetup | null,
+  input: {
+    quote: number; quoteAt: number; now: number; zones: SetupZone[]; m1: Candle[]
+    direction: string; allowEntry: boolean; fallbackLevels: { highs: number[]; lows: number[] }
+  },
+): MappingSetup | null {
+  const { quote, quoteAt, now, zones, m1, direction, allowEntry, fallbackLevels } = input
+  if (previous?.status === 'running') {
+    if (quoteAt <= previous.enteredAt) return previous
+    const buy = previous.zone.kind === 'demand'
+    if (buy ? quote >= previous.target : quote <= previous.target) return { ...previous, status: 'target', endedAt: quoteAt }
+    if (buy ? quote <= previous.stop : quote >= previous.stop) return { ...previous, status: 'stopped', endedAt: quoteAt }
+    return previous
+  }
+
+  const inside = (zone: SetupZone) => quote >= zone.low && quote <= zone.high
+  if (!previous || previous.status === 'target' || previous.status === 'stopped') {
+    const preferred = direction === 'BULLISH' ? 'demand' : direction === 'BEARISH' ? 'supply' : null
+    const zone = zones.find(item => item.kind === preferred && inside(item)) ?? zones.find(inside)
+    if (!zone || (previous && quoteAt <= previous.endedAt)) return previous
+    return { status: 'touched', zone, touchedAt: quoteAt }
+  }
+
+  const buy = previous.zone.kind === 'demand'
+  const aligned = direction === (buy ? 'BULLISH' : 'BEARISH')
+  const stop = buy ? previous.zone.low : previous.zone.high
+  if (now - previous.touchedAt >= 5 * minute || (buy ? quote < stop : quote > stop)) return null
+  if (previous.status === 'confirmed') {
+    if (!allowEntry || !aligned || now - previous.confirmedAt >= 90_000) {
+      return { status: 'touched', zone: previous.zone, touchedAt: previous.touchedAt }
+    }
+    if (quoteAt <= previous.confirmedAt) return previous
+    if (buy ? quote <= previous.triggerLevel : quote >= previous.triggerLevel) {
+      return { status: 'touched', zone: previous.zone, touchedAt: previous.touchedAt }
+    }
+    if (buy ? quote >= previous.target || quote <= stop : quote <= previous.target || quote >= stop) return null
+    return { ...previous, status: 'running', entry: quote, enteredAt: quoteAt }
+  }
+
+  if (!allowEntry || !aligned) return previous
+  const touchedMinute = Math.floor(previous.touchedAt / minute) * minute
+  const touchBar = m1.find(bar => bar.t === touchedMinute)
+  const trigger = m1.filter(bar => bar.t + minute <= now).at(-1)
+  if (!touchBar || !trigger || trigger.t <= touchBar.t || now - trigger.t - minute >= 90_000) return previous
+  const crossed = buy ? trigger.c > touchBar.h && quote > touchBar.h : trigger.c < touchBar.l && quote < touchBar.l
+  if (!crossed) return previous
+
+  const beyondEntry = (level: number) => buy ? level > quote : level < quote
+  const oppositeZones = zones.filter(zone => zone.kind !== previous.zone.kind)
+    .map(zone => buy ? zone.low : zone.high).filter(beyondEntry)
+  const swings = (buy ? fallbackLevels.highs : fallbackLevels.lows).filter(beyondEntry)
+  const targets = oppositeZones.length ? oppositeZones : swings
+  if (!targets.length) return previous
+  return {
+    ...previous,
+    status: 'confirmed', stop, target: buy ? Math.min(...targets) : Math.max(...targets),
+    confirmedAt: Math.max(trigger.t + minute, quoteAt),
+    triggerLevel: buy ? touchBar.h : touchBar.l,
+    targetSource: oppositeZones.length ? buy ? 'Supply M5' : 'Demand M5' : buy ? 'Resistance M15' : 'Support M15',
+  }
+}
