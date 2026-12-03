@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
+import { mapZones } from '@/app/terminal/mapping/zones'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
 import { aiFetch } from '@/lib/ai-fetch'
@@ -78,6 +79,7 @@ function useLiveXauFeed() {
   const [data, setData] = useState<LiveXau | null>(null)
   const [status, setStatus] = useState<'loading' | 'live' | 'error'>('loading')
   const [quoteAt, setQuoteAt] = useState<number | null>(null)
+  const [mappingCandles, setMappingCandles] = useState<Candle[]>([])
   const [missingTf, setMissingTf] = useState<TF[]>(TFS)
   const [candlesAt, setCandlesAt] = useState<number | null>(null)
   const [htfAt, setHtfAt] = useState<number | null>(null)
@@ -112,6 +114,13 @@ function useLiveXauFeed() {
         const valid = rows.filter(row => row && [row.o, row.h, row.l, row.c, row.t].every(Number.isFinite))
         if (!valid.length) return
         candlesRef.current[tf] = valid.map(row => ({ ...row, v: 1 }))
+        if (tf === 'M5') {
+          const unique = new Map<number, Candle>()
+          for (const bar of candlesRef.current.M5 ?? []) {
+            if (bar.l > 0 && bar.l <= Math.min(bar.o, bar.c) && bar.h >= Math.max(bar.o, bar.c)) unique.set(bar.t, bar)
+          }
+          setMappingCandles([...unique.values()].sort((a, b) => a.t - b.t).slice(-90))
+        }
         setMissingTf(TFS.filter(timeframe => !candlesRef.current[timeframe]))
         rebuild()
         if (TFS.includes(tf as TF)) setCandlesAt(Date.now()); else setHtfAt(Date.now())
@@ -133,7 +142,7 @@ function useLiveXauFeed() {
     document.addEventListener('visibilitychange', onVis)
     return () => { stopped = true; clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
   }, [])
-  return { data, status, quoteAt, candlesAt, htfAt, missingTf }
+  return { data, status, quoteAt, candlesAt, htfAt, missingTf, mappingCandles }
 }
 function useCrossAsset() {
   const [map, setMap] = useState<Record<string, CrossQuote> | null>(null)
@@ -910,7 +919,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const isPro = plan === 'pro'
   const now = useClock()
   const live = useLiveXauFeed()
-  const [zoneTf, setZoneTf] = useState<'all' | 'M3' | TF>('all')
+  const [zoneTf, setZoneTf] = useState<'all' | 'M3' | TF>('M5')
   const [m3Candles, setM3Candles] = useState<Candle[] | null>(null)
 
   useEffect(() => {
@@ -1058,7 +1067,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // bahwa level ini kelas berat — tetap sama sepanjang hari dan dilihat semua
   // pelaku pasar — berbeda dari swing M5/M15 yang lokal dan cepat basi.
   type ZoneSrc = 'M3' | TF | 'major'
-  type Zone = { kind: 'res' | 'sup'; label: string; src: ZoneSrc; mid: number; low: number; high: number; dist: number; inside: boolean }
+  type Zone = { kind: 'res' | 'sup'; label: string; src: ZoneSrc; mid: number; low: number; high: number; dist: number; inside: boolean; priority?: boolean }
   const zoneW = clamp((feed.tf.M5.atr || 2) * 0.5, 1, 5)  // setengah lebar band (skala volatilitas M5)
   const selectedSwings = zoneTf === 'all' ? null : swingLevels(
     zoneTf === 'M3' ? m3Candles ?? [] : feed.tf[zoneTf].candles,
@@ -1107,8 +1116,22 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   })
   const filteredRes = zoneTf !== 'all' && selectedSwings ? selectedSwings.highs.filter(p => p > feed.price + 0.2).map(price => ({ price, src: zoneTf })) : resCand
   const filteredSup = zoneTf !== 'all' && selectedSwings ? selectedSwings.lows.filter(p => p < feed.price - 0.2).map(price => ({ price, src: zoneTf })) : supCand
-  const resZones = mergeNear(filteredRes, 'up').map((c, i) => mkZone(c, 'res', i))
-  const supZones = mergeNear(filteredSup, 'down').map((c, i) => mkZone(c, 'sup', i))
+  const mapped = zoneTf === 'M5' ? mapZones(live.mappingCandles, now) : []
+  const mappedSide = (kind: 'res' | 'sup'): Zone[] => mapped
+    .filter(zone => zone.kind === (kind === 'res' ? 'supply' : 'demand'))
+    .map(zone => {
+      const mid = (zone.low + zone.high) / 2
+      const inside = feed.price >= zone.low && feed.price <= zone.high
+      const dist = inside ? 0 : (feed.price < zone.low ? zone.low : zone.high) - feed.price
+      return { ...zone, mid, inside, dist }
+    })
+    .sort((a, b) => Math.abs(a.dist) - Math.abs(b.dist))
+    .map(({ low, high, mid, inside, dist, priority }, index) => ({
+      low, high, mid, inside, dist, priority, src: 'M5', kind,
+      label: (kind === 'res' ? 'Resistance' : 'Support') + (index === 0 ? ' terdekat' : ' kedua'),
+    }))
+  const resZones = zoneTf === 'M5' ? mappedSide('res') : mergeNear(filteredRes, 'up').map((c, i) => mkZone(c, 'res', i))
+  const supZones = zoneTf === 'M5' ? mappedSide('sup') : mergeNear(filteredSup, 'down').map((c, i) => mkZone(c, 'sup', i))
   const allZones = [...resZones, ...supZones]
   const nearest = allZones.length ? allZones.reduce((a, b) => Math.abs(a.dist) < Math.abs(b.dist) ? a : b) : null
 
@@ -1627,6 +1650,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           <span className={`flex items-center gap-1.5 flex-wrap text-[11px] font-bold min-w-0 ${z.kind === 'res' ? 'text-red-400' : 'text-emerald-400'}`}>
             {z.kind === 'res' ? '🔴' : '🟢'} {z.label}
             <span className={`shrink-0 rounded px-1 py-0.5 text-[8px] font-bold tracking-wide ${badgeCls}`}>{badge}</span>
+            {z.priority && <span className="rounded bg-primary/15 px-1 py-0.5 text-[8px] text-primary">Prioritas tinggi</span>}
           </span>
           <span className={`shrink-0 text-[10px] font-bold tabular-nums ${z.inside ? 'text-amber-400' : 'text-white/40'}`}>{z.inside ? 'DI DALAM ZONA' : `${z.dist >= 0 ? '+' : ''}${z.dist.toFixed(1)} poin`}</span>
         </div>
@@ -1767,7 +1791,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     </Panel>
   )
   const ZonaPanel = (
-    <Panel title="Zona Support & Resistance (Scalping)" icon={Layers} info="Zona S/R TERDEKAT dari harga, tiga tingkat kekuatan. ABU-ABU (M5/M15) = swing intraday, level lokal yang cepat basi begitu ditembus. BIRU (H1) = struktur yang bertahan berjam-jam, lebih sering dihormati. AMBER (MAJOR) = level harian dari OHLC kemarin, tetap sama sepanjang hari dan dilihat hampir semua pelaku pasar — reaksi di sana paling tajam dan tembusnya paling bermakna. Saat beberapa timeframe menandai harga yang sama, yang ditampilkan adalah yang TERKUAT. Lebar band ikut volatilitas (ATR M5). Latar amber = harga sedang di dalam zona.">
+    <Panel title="Zona Support & Resistance (Scalping)" icon={Layers} info="M5 memakai zona yang sama dengan Mapping. Prioritas tinggi menandai zona yang diikuti dorongan minimal satu range candle rata-rata dan belum diretest setelah tiga candle awal. Filter lainnya menampilkan swing atau pivot sesuai timeframe.">
       <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Timeframe support dan resistance">
         {(['all', 'M3', 'M5', 'M15', 'H1'] as const).map(tf => (
           <button key={tf} type="button" aria-pressed={zoneTf === tf}

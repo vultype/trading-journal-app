@@ -13,7 +13,7 @@ export function MappingChart({ candles, zones, selectedIndex, selectedKind }: { 
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
   const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
   const plotted = useRef<CandlestickData[]>([])
-  const zoneRef = useRef<{ time: UTCTimestamp; high: number; low: number; supply: boolean; selected: boolean }[]>([])
+  const zoneRef = useRef<{ time: UTCTimestamp; high: number; low: number; supply: boolean; selected: boolean; priority: boolean }[]>([])
 
   useEffect(() => {
     const el = host.current
@@ -44,7 +44,7 @@ export function MappingChart({ candles, zones, selectedIndex, selectedKind }: { 
         const x = chart.timeScale().timeToCoordinate(zone.time)
         const top = series.priceToCoordinate(zone.high)
         const bottom = series.priceToCoordinate(zone.low)
-        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, supply: zone.supply, selected: zone.selected }]
+        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, supply: zone.supply, selected: zone.selected, priority: zone.priority }]
       })
       const geometry = JSON.stringify([width, height, ratio, rects])
       if (lastGeometry !== geometry && width > 0 && height > 0) {
@@ -54,11 +54,11 @@ export function MappingChart({ candles, zones, selectedIndex, selectedKind }: { 
         canvas.style.width = width + 'px'
         canvas.style.height = height + 'px'
         ctx.scale(ratio, ratio)
-        for (const { x, top, bottom, supply, selected } of rects) {
+        for (const { x, top, bottom, supply, selected, priority } of rects) {
           if (x >= width) continue
           const left = Math.max(0, x)
           ctx.fillStyle = supply ? (selected ? '#f8717155' : '#f8717130') : (selected ? '#34d39955' : '#34d39930')
-          ctx.lineWidth = selected ? 2 : 1
+          ctx.lineWidth = selected || priority ? 2 : 1
           ctx.strokeStyle = supply ? '#f87171a0' : '#34d399a0'
           ctx.fillRect(left, top, width - left, bottom - top)
           ctx.strokeRect(left, top, width - left, bottom - top)
@@ -81,7 +81,7 @@ export function MappingChart({ candles, zones, selectedIndex, selectedKind }: { 
     if (!series) return
     zoneRef.current = zones.flatMap(zone => {
       const start = candles[zone.index]
-      return start ? [{ time: seconds(start.t), high: zone.high, low: zone.low, supply: zone.kind === 'supply', selected: zone.index === selectedIndex && zone.kind === selectedKind }] : []
+      return start ? [{ time: seconds(start.t), high: zone.high, low: zone.low, supply: zone.kind === 'supply', priority: zone.priority, selected: zone.index === selectedIndex && zone.kind === selectedKind }] : []
     })
     const rows = candles.map(bar => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c }))
     const previous = plotted.current

@@ -1,11 +1,14 @@
 export type Candle = { t: number; o: number; h: number; l: number; c: number }
-type Zone = { index: number; kind: 'supply' | 'demand'; low: number; high: number }
+type Zone = { index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
 
 export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
-  const closed = candles.filter(bar => bar.t + 300_000 <= now)
+  const offset = Math.max(0, candles.length - 90)
+  const closed = candles.slice(offset).flatMap((bar, index) => bar.t + 300_000 <= now ? [{ ...bar, index: offset + index }] : [])
   if (closed.length < 20) return []
   const latest = closed[closed.length - 1].c
   const result: Zone[] = []
+  const recent = closed.slice(-20)
+  const typicalRange = recent.reduce((sum, bar) => sum + bar.h - bar.l, 0) / recent.length
 
   for (let i = closed.length - 4; i >= 2; i--) {
     const bar = closed[i]
@@ -19,11 +22,19 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
 
     if (latest <= bar.h && neighbors.every(b => b.h < bar.h) &&
         next.some(b => b.c < supplyFloor - minWidth) && later.every(b => b.c <= bar.h)) {
-      candidates.push({ index: i, kind: 'supply', low: supplyFloor, high: bar.h })
+      candidates.push({
+        index: bar.index, kind: 'supply', low: supplyFloor, high: bar.h,
+        priority: next.some(b => b.c <= supplyFloor - typicalRange) &&
+          !later.slice(3).some(b => b.h >= supplyFloor && b.l <= bar.h),
+      })
     }
     if (latest >= bar.l && neighbors.every(b => b.l > bar.l) &&
         next.some(b => b.c > demandCeiling + minWidth) && later.every(b => b.c >= bar.l)) {
-      candidates.push({ index: i, kind: 'demand', low: bar.l, high: demandCeiling })
+      candidates.push({
+        index: bar.index, kind: 'demand', low: bar.l, high: demandCeiling,
+        priority: next.some(b => b.c >= demandCeiling + typicalRange) &&
+          !later.slice(3).some(b => b.l <= demandCeiling && b.h >= bar.l),
+      })
     }
 
     for (const zone of candidates) {
