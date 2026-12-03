@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { ColorType, createChart, type CandlestickData, type UTCTimestamp } from 'lightweight-charts'
+import { ColorType, createChart, type CandlestickData, type Time, type UTCTimestamp } from 'lightweight-charts'
 import { type Candle, type mapZones } from './zones'
 
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
@@ -25,8 +25,8 @@ export function MappingChart({ candles, zones }: { candles: Candle[]; zones: Ret
       layout: { background: { type: ColorType.Solid, color: '#0b1110' }, textColor: '#a5b5b1' },
       grid: { vertLines: { color: '#192522' }, horzLines: { color: '#192522' } },
       timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 4,
-        tickMarkFormatter: time => typeof time === 'number' ? clock.format(time * 1000) : String(time) },
-      localization: { timeFormatter: time => typeof time === 'number' ? clock.format(time * 1000) + ' WIB' : String(time) },
+        tickMarkFormatter: (time: Time) => typeof time === 'number' ? clock.format(time * 1000) : String(time) },
+      localization: { timeFormatter: (time: Time) => typeof time === 'number' ? clock.format(time * 1000) + ' WIB' : String(time) },
     })
     const series = chart.addCandlestickSeries({
       upColor: '#34d399', wickUpColor: '#34d399', downColor: '#f87171', wickDownColor: '#f87171',
