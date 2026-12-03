@@ -941,7 +941,7 @@ function terminalBias(tf: Record<TF, TFData>, macro: ReturnType<typeof useMacro>
   return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), usMarketOpen(now) ? cross.uup?.changePct ?? null : null)
 }
 
-function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, news: boolean, phase?: RegimePhase) {
+function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, news: boolean, phase?: RegimePhase, direction?: Dir) {
   const m15 = feed.tf.M15
   const trendSide = (data: TFData) => ({ adx: data.adx, trendUp: data.plusDI >= data.minusDI })
   const regime = phase ?? regimeOf({
@@ -956,12 +956,22 @@ function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, n
       return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t <= 2 * BAR_MS[timeframe] + 60_000
     })
   return scalpSetup({
-    m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: m15.bias.label, regime,
+    m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: direction ?? m15.bias.label, regime,
     blocked: news ? 'News Guard aktif' : !fresh ? 'Feed belum segar' : undefined,
   })
 }
 
-export function MappingOverallBias() {
+const mappingSteps = [
+  { label: 'Pantau', detail: 'Pantau zona M5 yang searah dengan struktur M15.' },
+  { label: 'Siap', detail: 'Harga sudah dekat zona dan regime mendukung setup.' },
+  { label: 'Sinyal', detail: 'Candle M1 tertutup mengonfirmasi pemicu. Tinjau level sebelum mencatat posisi.' },
+  { label: 'Boleh entry', detail: 'Sinyal sudah Anda tinjau dan pemicu masih aktif. Catat harga aktual jika Anda sudah entry.' },
+  { label: 'Posisi jalan', detail: 'Posisi ini Anda catat secara manual pada halaman Mapping.' },
+]
+
+export function MappingOverallBias({ onFocusZone }: {
+  onFocusZone: (kind: 'supply' | 'demand', candleTime: number) => void
+}) {
   const now = useClock()
   const live = useLiveXauFeed(true)
   const cross = useCrossAsset()
@@ -971,13 +981,89 @@ export function MappingOverallBias() {
     if (!live.data) return null
     return terminalBias(live.data.tf, macro, cross, now)
   }, [live.data, macro, cross, now])
-  const stale = live.data && (!live.data.quoteTime || now - live.data.quoteTime >= 45_000 || live.data.marketState === 'closed')
-  const setup = live.data ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, calendar.some(event =>
-    event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)) : null
+  const [inspectedStep, setInspectedStep] = useState<number | null>(null)
+  const [reviewedSignal, setReviewedSignal] = useState<string | null>(null)
+  const [entry, setEntry] = useState('')
+  const [position, setPosition] = useState<{ side: 'demand' | 'supply'; price: number; time: number } | null>(null)
+  const closedM5 = live.data?.tf.M5.candles
+  const closedM15 = live.data?.tf.M15.candles
+  const bias = useMemo(() => confirmedScalpBias(closedM5 ?? [], closedM15 ?? []), [closedM5, closedM15])
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
+  const quote = live.data?.quoteTime
+  const setup = live.data
+    ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, undefined, bias.direction)
+    : null
+  const zone = setup?.zone
+  const zoneTime = zone ? live.mappingCandles[zone.index]?.t : undefined
+  const signalKey = setup?.signaled && setup.triggerAt !== undefined && zoneTime !== undefined
+    ? `${setup.triggerAt}:${setup.side}:${zoneTime}` : null
+  const reviewed = signalKey !== null && reviewedSignal === signalKey
+  const stage = position ? 4 : reviewed ? 3 : signalKey ? 2 : setup?.ready ? 1 : zone ? 0 : -1
+  const detailStep = mappingSteps[inspectedStep ?? Math.max(stage, 0)]
+  const entryPrice = Number(entry.trim().replace(',', '.'))
+  const validEntry = Number.isFinite(entryPrice) && entryPrice > 0
+  const positionSide = position?.side === 'demand' ? 'BUY' : 'SELL'
+  const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
+  const updateTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString('id-ID', {
+    timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit',
+  })
 
   return (
-    <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">
+    <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <section aria-labelledby="mapping-setup-title" className="min-w-0 rounded-2xl border border-white/10 bg-[#0b1110] p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs font-semibold text-white/60">Status setup XAU/USD</p>
+          {quote && <span className="text-xs tabular-nums text-white/55">{quoteFresh ? 'Update' : 'Harga terakhir'} {updateTime(quote)} WIB</span>}
+        </div>
+        <h2 id="mapping-setup-title" className="mt-1 text-2xl font-bold tracking-tight text-white" role="status">
+          {position ? 'Posisi jalan' : guard ? 'Ditahan' : !quoteFresh ? 'Menunggu data' : stage < 0 ? 'Tenang' : mappingSteps[stage].label}
+        </h2>
+        <div className="mt-4 grid grid-cols-5 gap-1.5 sm:gap-2" role="group" aria-label="Tahapan setup">
+          {mappingSteps.map(({ label }, index) => (
+            <button key={label} type="button" aria-current={stage === index && !guard && quoteFresh ? 'step' : undefined}
+              aria-pressed={inspectedStep === index} onClick={() => setInspectedStep(inspectedStep === index ? null : index)}
+              className={`min-h-11 rounded-md border-t-2 px-1 pt-1.5 text-[10px] font-semibold leading-tight hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-primary sm:text-xs ${index <= stage ? 'border-primary text-white' : 'border-white/15 text-white/55'} ${inspectedStep === index ? 'bg-white/10' : ''}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-sm text-white/75">
+          {inspectedStep !== null ? <p>{detailStep.detail}</p> : position
+            ? <p><b className="text-white">{positionSide} · {f2(position.price)}</b> · dicatat {updateTime(position.time)} WIB</p>
+            : <p><b className="text-white">{reviewed ? 'Sinyal ditinjau' : 'Yang ditunggu'}</b> · {
+              guard ? `News Guard aktif · ${guard.title}` : reviewed ? 'Masukkan harga aktual jika Anda sudah entry.' :
+              setup?.reason ?? 'Menunggu data candle M5, M15, H1, dan M1.'
+            }</p>}
+          {!position && zone && zoneTime !== undefined && <button type="button"
+            onClick={() => onFocusZone(zone.kind, zoneTime)}
+            className="mt-2 inline-flex min-h-8 items-center gap-1.5 text-xs font-semibold text-primary hover:underline">
+            <Crosshair size={13} /> Lihat {zone.kind} {f2(zone.low)}–{f2(zone.high)} di chart
+            <span className="font-normal text-white/60">· {zone.distance === 0 ? 'Dalam zona' : `${f2(zone.distance)} poin`}</span>
+          </button>}
+        </div>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+          {position ? <button type="button" onClick={() => { setPosition(null); setReviewedSignal(null) }}
+            className="rounded-lg border border-white/15 px-3 py-2 text-xs font-semibold hover:bg-white/10">Akhiri pencatatan</button>
+            : reviewed && zone ? <form className="flex flex-wrap items-end gap-2" onSubmit={event => {
+              event.preventDefault()
+              if (!validEntry || !quoteFresh || guard) return
+              setPosition({ side: zone.kind, price: entryPrice, time: Date.now() })
+              setEntry('')
+              setInspectedStep(null)
+            }}>
+              <label className="text-xs text-white/70">Harga entry aktual
+                <input inputMode="decimal" value={entry} onChange={event => setEntry(event.target.value)}
+                  className="mt-1 block w-36 rounded-lg border border-white/15 bg-black/25 px-3 py-2 text-white" />
+              </label>
+              <button type="submit" disabled={!validEntry || !quoteFresh}
+                className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground disabled:opacity-40">Catat posisi</button>
+            </form> : signalKey && quoteFresh && <button type="button" onClick={() => {
+              setReviewedSignal(signalKey)
+              setInspectedStep(null)
+            }} className="rounded-lg bg-primary px-3 py-2 text-xs font-bold text-primary-foreground">Tinjau sinyal</button>}
+        </div>
+      </section>
+      <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">
       <h2 className="text-xs font-semibold text-white/55">Kesimpulan Dashboard</h2>
       {result ? (
         <>
@@ -995,10 +1081,9 @@ export function MappingOverallBias() {
           </dl>
         </>
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
-      {setup && <p className="mt-3 text-sm text-white/70"><b>{setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'}</b> · {setup.reason}</p>}
-      {stale && <p className="mt-2 text-xs text-amber-300">Feed M5 belum diperbarui. Bias memakai data terakhir.</p>}
-      {guard && <p className="mt-2 text-xs font-semibold text-amber-300">News Guard · {guard.title}</p>}
-    </section>
+      {result && <p className="mt-3 text-xs text-white/65">Struktur terkonfirmasi · {quoteFresh ? bias.direction : 'Menunggu data segar'}</p>}
+      </section>
+    </div>
   )
 }
 
