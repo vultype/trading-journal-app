@@ -144,7 +144,11 @@ export default function MappingPage() {
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Koneksi feed terputus. Chart menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <MappingOverallBias />
+        <MappingOverallBias onFocusZone={(kind, candleTime) => {
+          setFilter('all')
+          setSelected(`${kind}:${candleTime}`)
+          document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+        }} />
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <button type="button" disabled={telegramTest === 'sending'} onClick={sendTelegramTest}
@@ -182,7 +186,7 @@ export default function MappingPage() {
               </div>
               <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
             </section>
-            <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
+            <div id="mapping-chart" className="grid scroll-mt-24 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
               <MappingChart candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
               <aside className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
                 <h2 className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona M5</h2>
