@@ -32,7 +32,7 @@ async function request<T>(path: string, revalidate: number): Promise<T> {
 
 async function candles(tf: TF, count: number): Promise<(TDCandle & { complete: boolean })[]> {
   const params = new URLSearchParams({ interval: INTERVAL[tf], limit: String(count) })
-  const data = await request<{ bars: Bar[] }>(`/ohlc?${params}`, tf === 'D1' ? 60 : tf === 'M5' ? 5 : 30)
+  const data = await request<{ bars: Bar[] }>(`/ohlc?${params}`, tf === 'D1' ? 60 : tf === 'M5' ? 5 : tf === 'M1' ? 10 : 30)
   const bars = data.bars.map(bar => ({
     o: bar.open, h: bar.high, l: bar.low, c: bar.close,
     t: Date.parse(bar.openTime), complete: bar.isOpen === false,
@@ -76,7 +76,7 @@ export function fetchQuote(): Promise<TDQuote> {
       throw new Error('biquote quote tidak valid atau kedaluwarsa')
     }
     return {
-      price,
+      price, source: 'biquote', timestamp: Date.parse(tick.timestamp), marketState: tick.marketState,
       changePct: (price / previous.c - 1) * 100,
       dayHigh: Math.max(day.h, price),
       dayLow: Math.min(day.l, price),

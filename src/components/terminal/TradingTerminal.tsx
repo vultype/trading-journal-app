@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
+import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones } from '@/app/terminal/mapping/zones'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
@@ -35,13 +36,14 @@ import { MacroComparisonChart, LintasAsetSection, InflasiSection, CotSection } f
 import { TerminalNewsAnalysis } from './TerminalNewsAnalysis'
 import { type Macd, type Boll, type Stoch, type Structure } from '@/lib/indicators'
 import {
-  TFS, clamp, atrLast, adxLabel, computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, usMarketOpen,
+  TFS, clamp, terminalVolatility, adxLabel, computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, usMarketOpen,
   macroCandleImpact, macroCandleBlend,
   type TF, type Dir, type Candle, type Bias, type ReversalDir, type Reversal, type TFData, type CrossQuote, type RegimePhase,
 } from '@/lib/terminal-signal'
 
 type HTF = 'H4' | 'D1'            // timeframe besar (bias harian/swing)
 const HTFS: HTF[] = ['H4', 'D1']
+const BAR_MS = { M5: 300_000, M15: 900_000, H1: 3_600_000, H4: 14_400_000, D1: 86_400_000 }
 
 type Pivots = { P: number; R1: number; R2: number; S1: number; S2: number }
 type MacroPoint = { key: string; value: number; prior: number; date: string; history: number[] }
@@ -56,7 +58,7 @@ function useClock() {
   useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id) }, [])
   return now
 }
-type LiveXau = { price: number; changePct: number; dayHigh: number; dayLow: number; tf: Record<TF, TFData>; htf: Partial<Record<HTF, TFData>>; lastCandleT: number }
+type LiveXau = { price: number; changePct: number; dayHigh: number; dayLow: number; tf: Record<TF, TFData>; htf: Partial<Record<HTF, TFData>>; lastCandleT: number; quoteSource?: string; quoteTime?: number; marketState?: string }
 // #2 High/Low harian & changePct diturunkan dari CANDLE sendiri (D1 berjalan + close kemarin),
 // bukan field quote Twelve Data yang untuk XAU/USD sering kosong/degenerate.
 function deriveDay(cRef: Partial<Record<TF | HTF, Candle[]>>, price: number): { dayHigh: number; dayLow: number; changePct: number } {
@@ -69,16 +71,17 @@ function deriveDay(cRef: Partial<Record<TF | HTF, Candle[]>>, price: number): { 
     const dayMs = 86_400_000, anchor = Math.floor(Date.now() / dayMs) * dayMs
     const today = cRef.M5.filter(c => c.t >= anchor)
     if (today.length) { dayHigh = Math.max(...today.map(c => c.h)); dayLow = Math.min(...today.map(c => c.l)) }
-    prevClose = cRef.M5[0].c
+    // Tanpa D1, previous close belum diketahui.
   }
   dayHigh = Math.max(dayHigh, price); dayLow = Math.min(dayLow, price)
-  const changePct = prevClose ? ((price - prevClose) / prevClose) * 100 : 0
+  const changePct = prevClose ? ((price - prevClose) / prevClose) * 100 : Number.NaN
   return { dayHigh, dayLow, changePct }
 }
-function useLiveXauFeed() {
+function useLiveXauFeed(includeM1 = false) {
   const [data, setData] = useState<LiveXau | null>(null)
   const [status, setStatus] = useState<'loading' | 'live' | 'error'>('loading')
   const [quoteAt, setQuoteAt] = useState<number | null>(null)
+  const [m1, setM1] = useState<Candle[]>([])
   const [mappingCandles, setMappingCandles] = useState<Candle[]>([])
   const [missingTf, setMissingTf] = useState<TF[]>(TFS)
   const [candlesAt, setCandlesAt] = useState<number | null>(null)
@@ -86,34 +89,41 @@ function useLiveXauFeed() {
   const candlesRef = useRef<Partial<Record<TF | HTF, Candle[]>>>({})
   useEffect(() => {
     let stopped = false
-    const pendingCandles = new Set<TF | HTF>()
+    const pendingCandles = new Set<TF | HTF | 'M1'>()
     async function pollQuote() {
-      try { const j = await (await fetch('/api/terminal/quote')).json(); if (j.error) throw new Error(j.error); if (stopped) return
-        setData(prev => prev ? { ...prev, price: j.price, ...deriveDay(candlesRef.current, j.price) } : prev); setStatus('live'); setQuoteAt(Date.now())
-      } catch { if (!stopped) setStatus(candlesRef.current.M5 ? 'live' : 'error') }
+      try { const j = await (await fetch('/api/terminal/quote', { signal: AbortSignal.timeout(7000) })).json(); if (!Number.isFinite(j.price) || j.price <= 0) throw new Error('Quote tidak tersedia'); if (stopped) return
+        setData(prev => prev ? { ...prev, price: j.price, quoteSource: j.source, quoteTime: j.timestamp, marketState: j.marketState, ...deriveDay(candlesRef.current, j.price) } : prev); setStatus('live'); setQuoteAt(Number.isFinite(j.timestamp) ? j.timestamp : null)
+      } catch { if (!stopped) setStatus('error') }
     }
     function rebuild() {
       const c = candlesRef.current
       if (!(c.M5 && c.M15 && c.H1)) return
       const M5 = c.M5
+      const now = Date.now()
       const htf: Partial<Record<HTF, TFData>> = {}
-      for (const t of HTFS) if (c[t]) htf[t] = computeTF(c[t]!)
+      for (const t of HTFS) if (c[t]) htf[t] = computeTF(c[t]!, BAR_MS[t], now)
       setData(prev => {
         const price = prev?.price ?? M5[M5.length - 1].c
-        return { price, ...deriveDay(c, price), tf: { M5: computeTF(M5), M15: computeTF(c.M15!), H1: computeTF(c.H1!) }, htf, lastCandleT: M5[M5.length - 1].t }
+        return { ...prev, price, ...deriveDay(c, price), tf: { M5: computeTF(M5, BAR_MS.M5, now), M15: computeTF(c.M15!, BAR_MS.M15, now), H1: computeTF(c.H1!, BAR_MS.H1, now) }, htf, lastCandleT: M5[M5.length - 1].t }
       })
       setStatus('live')
     }
-    async function pollCandles(tf: TF | HTF) {
+    async function pollCandles(tf: TF | HTF | 'M1') {
       if (pendingCandles.has(tf)) return
       pendingCandles.add(tf)
       try {
         const response = await fetch(`/api/terminal/candles?tf=${tf}`, { signal: AbortSignal.timeout(12_000) })
         const rows: unknown = await response.json()
         if (stopped || !response.ok || !Array.isArray(rows)) return
-        const valid = rows.filter(row => row && [row.o, row.h, row.l, row.c, row.t].every(Number.isFinite))
+        const valid = [...new Map<number, Candle>(rows.flatMap<[number, Candle]>(row =>
+          row && [row.o, row.h, row.l, row.c, row.t].every(Number.isFinite) &&
+            row.l > 0 && row.l <= Math.min(row.o, row.c) && row.h >= Math.max(row.o, row.c)
+            ? [[row.t, { ...row, v: 1 }]] : []
+        )).values()].sort((a, b) => a.t - b.t)
         if (!valid.length) return
-        candlesRef.current[tf] = valid.map(row => ({ ...row, v: 1 }))
+        if (tf === 'M1') { setM1(valid); return }
+        if (valid.length < 2) return
+        candlesRef.current[tf] = valid
         if (tf === 'M5') {
           const unique = new Map<number, Candle>()
           for (const bar of candlesRef.current.M5 ?? []) {
@@ -134,15 +144,17 @@ function useLiveXauFeed() {
     const missing = () => { for (const tf of [...TFS, ...HTFS]) if (!candlesRef.current[tf]) pollCandles(tf) }
     const complete = () => TFS.every(tf => candlesRef.current[tf])
     TFS.forEach(pollCandles); HTFS.forEach(pollCandles); pollQuote()
+    if (includeM1) void pollCandles('M1')
+    const m1Id = includeM1 ? setInterval(() => { if (!hidden()) void pollCandles('M1') }, 12_000) : undefined
     const qId = setInterval(() => { if (!hidden()) pollQuote() }, 8_000)
     const eId = setInterval(() => { if (!hidden() && !complete()) missing() }, 10_000)
     const cId = setInterval(() => { if (complete() && !hidden()) TFS.forEach(pollCandles) }, 60_000)
     const hId = setInterval(() => { if (!hidden()) HTFS.forEach(pollCandles) }, 300_000)
     const onVis = () => { if (!hidden()) pollQuote() }
     document.addEventListener('visibilitychange', onVis)
-    return () => { stopped = true; clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
-  }, [])
-  return { data, status, quoteAt, candlesAt, htfAt, missingTf, mappingCandles }
+    return () => { stopped = true; clearInterval(m1Id); clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
+  }, [includeM1])
+  return { data, status, quoteAt, candlesAt, htfAt, missingTf, mappingCandles, m1 }
 }
 function useCrossAsset() {
   const [map, setMap] = useState<Record<string, CrossQuote> | null>(null)
@@ -871,8 +883,8 @@ function terminalMacroBlend(macroTech: MacroTechFeed, yieldStale: boolean) {
 }
 
 function terminalBias(tf: Record<TF, TFData>, macro: ReturnType<typeof useMacro>['map'],
-  cross: ReturnType<typeof useCrossAsset>, now: number, fastMacro: ReturnType<typeof terminalMacroBlend>) {
-  return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), cross.uup?.changePct ?? null, fastMacro)
+  cross: ReturnType<typeof useCrossAsset>, now: number) {
+  return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), usMarketOpen(now) ? cross.uup?.changePct ?? null : null)
 }
 
 export function MappingOverallBias() {
@@ -880,13 +892,11 @@ export function MappingOverallBias() {
   const live = useLiveXauFeed()
   const cross = useCrossAsset()
   const { map: macro } = useMacro()
-  const macroTech = useMacroCandleFeed()
   const calendar = useCalendar()
   const result = useMemo(() => {
     if (!live.data) return null
-    const yieldStale = macroTech.yieldStaleMin != null && macroTech.yieldStaleMin > STALE_MIN
-    return terminalBias(live.data.tf, macro, cross, now, terminalMacroBlend(macroTech, yieldStale))
-  }, [live.data, macro, cross, now, macroTech])
+    return terminalBias(live.data.tf, macro, cross, now)
+  }, [live.data, macro, cross, now])
   const stale = live.data && now - live.data.lastCandleT > 15 * 60_000
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
 
@@ -918,7 +928,7 @@ export function MappingOverallBias() {
 export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'free' | 'pro'; isAdmin?: boolean }) {
   const isPro = plan === 'pro'
   const now = useClock()
-  const live = useLiveXauFeed()
+  const live = useLiveXauFeed(true)
   const [zoneTf, setZoneTf] = useState<'all' | 'M3' | TF>('M5')
   const [m3Candles, setM3Candles] = useState<Candle[] | null>(null)
 
@@ -966,7 +976,6 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // Nyalakan → putar preview chime (langsung terdengar, sekaligus "membuka" izin audio browser
   // di titik ini — bukan menunggu regime berubah, yang mungkin tak terjadi selama Anda tes).
   const toggleSound = () => setSoundOn(v => { const n = !v; try { localStorage.setItem('dtq_regime_sound', n ? 'on' : 'off') } catch { } ; if (n) playChime('regime', 'up'); return n })
-  const regimePhaseRef = useRef<RegimePhase | undefined>(undefined)  // histeresis regime (fase sebelumnya)
   const notifiedRegime = useRef<{ phase: RegimePhase; label: string } | null>(null)  // deteksi perubahan regime utk notif
   // Momentum & Signal Meter memakai ambang keras (±15 dan ±20), jadi nilai yang
   // bergoyang di sekitar ambang bisa memicu notifikasi berkali-kali. Label baru
@@ -979,9 +988,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const notifiedOpp = useRef<string | null>(null)   // peluang: regime+momentum+signal sejalan
   const pendingSig = useRef<{ label: string; since: number } | null>(null)
 
-  const clock = useMemo(() => new Date(now).toLocaleTimeString('id-ID'), [now])
-  const hh = new Date(now).getUTCHours()
-  const session = hh >= 12 && hh < 16 ? 'London × New York' : hh >= 7 && hh < 12 ? 'London' : hh >= 16 && hh < 21 ? 'New York' : 'Asia'
+  const clock = useMemo(() => new Date(now).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }), [now])
+  const session = sessionSummary([], now).find(row => row.status === 'berlangsung')?.name ?? 'Di luar sesi pantau'
 
   if (!live.data) return (
     <main className="min-h-screen bg-[#060a09] px-4 py-6 text-white">
@@ -1000,7 +1008,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // #5 kesegaran pilar: bursa AS tutup → ekuitas beku, kecilkan bobotnya
   const usOpen = usMarketOpen(now)
   // #7 guard pasar tutup: candle M5 terbaru lebih tua dari ~15 menit = pasar tutup / data mati
-  const marketStale = feed.lastCandleT ? now - feed.lastCandleT > 15 * 60_000 : false
+  const quoteFresh = !!feed.quoteTime && feed.quoteTime <= now + 5_000 && now - feed.quoteTime < 45_000 && feed.marketState !== 'closed'
+  const marketStale = !quoteFresh || now - feed.lastCandleT > 10 * 60_000
   const staleAgeMin = feed.lastCandleT ? Math.round((now - feed.lastCandleT) / 60_000) : 0
   // News Guard: rilis USD High-impact ±30 menit dari sekarang → tahan entry
   const highEvents = calEvents.filter(e => e.impact === 'High')
@@ -1009,8 +1018,6 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const evCountdown = (t: number) => { const m = Math.round((t - now) / 60_000); return m <= 0 ? `${-m} mnt lalu` : m < 90 ? `${m} mnt lagi` : `${Math.floor(m / 60)}j ${m % 60}m lagi` }
   // Arah & ringkasan per sesi hari ini (Asia/London/NY, reset harian)
   const sesi = sessionSummary(feed.tf.M15.candles, now)
-  // Kelayakan biaya: target scalp tipikal (ATR M15) minimal 3× spread
-  const costOk = spread > 0 ? feed.tf.M15.atr >= 3 * spread : null
   // #6 putus feedback loop: verdict AI TIDAK diumpankan ke skor (dulu bikin AI konfirmasi diri sendiri)
   const riskOn = riskOnScore(cross, usOpen)
   // Makro per-candle (UUP=dolar, IEF=yield 10Y terbalik) — M5/M15/H1, sebanding dgn Teknikal.
@@ -1036,13 +1043,13 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       blend: fastMacro,
     }
   })() : null
-  const sc = terminalBias(feed.tf, macro, cross, now, fastMacro)
+  const sc = terminalBias(feed.tf, macro, cross, now)
   const conf = confluence(feed.tf)
   const dir = sc.label
   const m5 = feed.tf.M5.candles
-  const atrNow = atrLast(m5, 7), atrBase = atrLast(m5, Math.min(40, m5.length - 1)) || atrNow
-  const volRatio = atrBase ? atrNow / atrBase : 1
-  const volLabel = volRatio < 0.75 ? 'Rendah' : volRatio > 1.4 ? 'Tinggi' : 'Normal'
+  const volatility = terminalVolatility(m5)
+  const volRatio = volatility.ratio ?? 1
+  const volLabel = volatility.label
   const adx = feed.tf.M15.adx, adxL = adxLabel(adx), trendUp = feed.tf.M15.plusDI >= feed.tf.M15.minusDI
   const confPct = Math.round((sc.overall + 100) / 2)
   const strongestPillar = Math.abs(sc.macro) >= Math.abs(sc.tech) && Math.abs(sc.macro) >= Math.abs(sc.senti) ? 'Makro' : Math.abs(sc.tech) >= Math.abs(sc.senti) ? 'Teknikal' : 'Sentimen'
@@ -1146,9 +1153,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     diSpread: Math.abs(feed.tf.M15.plusDI - feed.tf.M15.minusDI),
     m5: { adx: feed.tf.M5.adx, trendUp: feed.tf.M5.plusDI >= feed.tf.M5.minusDI },
     h1: { adx: feed.tf.H1.adx, trendUp: feed.tf.H1.plusDI >= feed.tf.H1.minusDI },
-    prevPhase: regimePhaseRef.current,
   })
-  regimePhaseRef.current = regime.phase
   // Notifikasi saat REGIME berubah (Ranging ⇄ Trending). Side-effect ditunda via setTimeout
   // agar tak setState saat render; ref di-update sinkron supaya hanya sekali per perubahan.
   // Kirim alert email ke admin. Gagal-diam: notifikasi tak boleh mengganggu
@@ -1270,11 +1275,21 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   if (macro?.dollar && macro?.us10y) { const dUp = macro.dollar.value > macro.dollar.prior, yUp = macro.us10y.value > macro.us10y.prior; kLines.push(`Makro: dolar ${dUp ? 'menguat' : 'melemah'}, yield 10Y ${yUp ? 'naik' : 'turun'} → ${(!dUp && !yUp) ? 'mendukung emas' : (dUp && yUp) ? 'menekan emas' : 'campur'}.`) }
   if (cot) kLines.push(`COT: institusi ${cot.funds.net >= 0 ? 'net long' : 'net short'}, retail ${cot.retail.net >= 0 ? 'net long' : 'net short'}${cot.funds.net * cot.retail.net < 0 ? ' — berlawanan' : ''}.`)
   if (ai.data) kLines.push(`Analisa AI: ${ai.data.verdict} — ${ai.data.headline}`); else kLines.push('Jalankan "Analisa AI" untuk pandangan menyeluruh.')
-  // Zona entry = HARGA konkret (rata-rata sesi & EMA21 M15), bukan nama indikator.
-  const e21M15 = feed.tf.M15.ema21[feed.tf.M15.ema21.length - 1]
-  const pbLo = Math.min(e21M15, feed.tf.M15.vwap), pbHi = Math.max(e21M15, feed.tf.M15.vwap)
-  const pbZone = pbHi - pbLo < 1 ? `$${f2((pbLo + pbHi) / 2)}` : `$${f2(pbLo)}–$${f2(pbHi)}`
-  const kAction = sc.confidence < 40 ? 'Sinyal lemah/campur — tunggu konfirmasi arah.' : dir === 'BULLISH' ? `Bias BULLISH. Tunggu pullback ke area ${pbZone}, konfirmasi, baru entry beli.` : dir === 'BEARISH' ? `Bias BEARISH. Tunggu retest ke area ${pbZone}, konfirmasi, baru entry jual.` : 'Netral — tunggu arah dominan.'
+  const contextFresh = (['M5', 'M15'] as const).every(timeframe => {
+    const latest = feed.tf[timeframe].candles.at(-1)
+    return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t - BAR_MS[timeframe] <= BAR_MS[timeframe] + 60_000
+  })
+  const setup = scalpSetup({
+    m5: live.mappingCandles, m1: live.m1, price: feed.price, now, atr: feed.tf.M5.atr,
+    direction: feed.tf.M15.bias.label, regime: regime.phase,
+    blocked: guardEvent ? 'News Guard aktif' : marketStale || !contextFresh ? 'Feed belum segar' : undefined,
+  })
+  const zoneInvalidationDistance = setup.zone
+    ? Math.abs(feed.price - (setup.side === 'demand' ? setup.zone.low : setup.zone.high))
+    : 0
+  const spreadShare = spread > 0 && zoneInvalidationDistance > 0 ? spread / zoneInvalidationDistance : null
+  const kAction = `${setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'} · ${setup.reason}` +
+    (setup.zone ? ` · ${setup.side} M5 ${f2(setup.zone.low)}–${f2(setup.zone.high)}` : '')
   const kRisk = volLabel === 'Rendah' ? 'Volatilitas rendah — sinyal kurang reliabel, hindari over-trading.' : adx < 20 ? 'Tren lemah (ADX < 20) — pasar cenderung sideways, hati-hati whipsaw.' : !ai.data ? 'Jalankan Analisa AI & pantau rilis data ekonomi.' : 'Pantau rilis data ekonomi & pergerakan DXY/yield.'
 
   const snapshot = {
@@ -1325,7 +1340,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <div className="flex items-center gap-3 mb-3">
         <div className="relative w-16 h-16 shrink-0">
           <svg viewBox="0 0 36 36" className="w-16 h-16 -rotate-90"><circle cx="18" cy="18" r="15" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="3.5" /><circle cx="18" cy="18" r="15" fill="none" stroke={sc.confidence > 66 ? '#34d399' : sc.confidence > 40 ? '#fbbf24' : '#f87171'} strokeWidth="3.5" strokeDasharray={`${sc.confidence / 100 * 94} 94`} strokeLinecap="round" /></svg>
-          <span className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-sm font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase">yakin</span></span>
+          <span className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-sm font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase">selaras</span></span>
         </div>
         <div className="flex-1">
           <p className="text-[11px] text-white/55 leading-snug">Kesepakatan sinyal: <b className={agreementText.cls}>{agreementText.label}</b>. {agreementText.desc}</p>
@@ -1333,7 +1348,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       </div>
       <div className="space-y-2.5">
         <PillarRow label="Makro (FRED)" score={sc.macro} desc="Dolar, yield, inflasi, kebijakan Fed" />
-        <PillarRow label="Teknikal (Chart)" score={sc.tech} desc="Konfluensi M5/M15/H1 · EMA · RSI · VWAP" />
+        <PillarRow label="Teknikal (Chart)" score={sc.tech} desc="Konfluensi M5/M15/H1 · EMA · RSI · Rata-rata sesi" />
         <PillarRow label="Sentimen (Berita/Pasar)" score={sc.senti} desc="Berita AI, VIX, saham, BTC" />
       </div>
     </Panel>
@@ -1575,7 +1590,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
               <div>
                 <p className="text-xl font-black tabular-nums">${f2(feed.price)}</p>
                 <p className="text-[11px] tabular-nums" style={{ color: feed.changePct >= 0 ? '#34d399' : '#f87171' }}>
-                  {feed.changePct >= 0 ? '+' : ''}{feed.changePct.toFixed(2)}% hari ini
+                  {Number.isFinite(feed.changePct) ? `${feed.changePct >= 0 ? '+' : ''}${feed.changePct.toFixed(2)}% hari ini` : 'Previous close belum tersedia'}
                 </p>
               </div>
               <span className={`text-base font-black ${dirColor(teknikal)}`}>{teknikal === 'NETRAL' ? 'CAMPUR' : teknikal}</span>
@@ -1630,7 +1645,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <p className="text-[9px] uppercase tracking-wider text-white/35 mb-1">RSI per Timeframe</p>
       <div className="grid grid-cols-3 gap-1.5">{TFS.map(t => { const r = feed.tf[t].rsi; return (
         <div key={t} className="rounded-lg bg-white/[0.03] py-1.5 text-center"><p className="text-[8px] text-white/35">{t}</p><p className={`text-sm font-bold tabular-nums ${r > 70 ? 'text-red-400' : r < 30 ? 'text-emerald-400' : 'text-white/80'}`}>{r.toFixed(0)}</p><p className="text-[7px] text-white/30">{r > 70 ? 'jenuh beli' : r < 30 ? 'jenuh jual' : 'normal'}</p></div>) })}</div>
-      <div className="flex justify-between text-[10px] mt-2 pt-2 border-t border-white/5"><span className="text-white/45" title="Rata-rata harga sejak awal sesi hari ini (anchored, bukan jendela sembarang)">Harga vs VWAP Sesi M15</span><span className={`font-bold ${feed.price > feed.tf.M15.vwap ? 'text-emerald-400' : 'text-red-400'}`}>{feed.price > feed.tf.M15.vwap ? 'di atas (+' : 'di bawah ('}{(feed.price - feed.tf.M15.vwap).toFixed(1)})</span></div>
+      <div className="flex justify-between text-[10px] mt-2 pt-2 border-t border-white/5"><span className="text-white/45" title="Rata-rata harga sejak awal sesi hari ini (anchored, bukan jendela sembarang)">Harga vs Rata-rata harga sesi M15</span><span className={`font-bold ${feed.price > feed.tf.M15.vwap ? 'text-emerald-400' : 'text-red-400'}`}>{feed.price > feed.tf.M15.vwap ? 'di atas (+' : 'di bawah ('}{(feed.price - feed.tf.M15.vwap).toFixed(1)})</span></div>
     </Panel>
   )
   const ZonaRow = ({ z }: { z: typeof allZones[number] }) => {
@@ -1993,9 +2008,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // ── Status Server (menu terpisah) ──
   const liveForced: ApiStat | undefined = live.status === 'error' ? 'offline' : undefined
   const apiSources: { label: string; sub: string; ts: number | null; interval: number; forced?: ApiStat }[] = [
-    { label: 'Harga (Quote)', sub: 'Twelve Data · tiap 8 dtk', ts: live.quoteAt, interval: 8_000, forced: liveForced },
-    { label: 'Candle M5/M15/H1', sub: 'Twelve Data · tiap 60 dtk', ts: live.candlesAt, interval: 60_000, forced: liveForced },
-    { label: 'Candle H4/Daily', sub: 'Twelve Data · tiap 5 mnt', ts: live.htfAt, interval: 300_000, forced: liveForced },
+    { label: 'Harga (Quote)', sub: 'Feed quote · cek tiap 8 dtk', ts: live.quoteAt, interval: 8_000, forced: liveForced },
+    { label: 'Candle M5/M15/H1', sub: 'Feed OHLC · cek tiap 60 dtk', ts: live.candlesAt, interval: 60_000, forced: liveForced },
+    { label: 'Candle H4/Daily', sub: 'Feed OHLC · cek tiap 5 mnt', ts: live.htfAt, interval: 300_000, forced: liveForced },
     { label: 'Lintas-Aset', sub: 'Twelve Data · tiap 45 dtk', ts: cross.updatedAt, interval: 45_000 },
     { label: 'Makro', sub: 'FRED · tiap 1 jam', ts: macroAt, interval: 3_600_000 },
     { label: 'Level Major Harian', sub: 'Twelve Data · tiap 1 jam', ts: pivotAt, interval: 3_600_000 },
@@ -2105,9 +2120,10 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             {!guardEvent && nextEvent && nextEvent.time - now < 3 * 3600_000 && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold text-amber-300"><CalendarClock size={9} /> {nextEvent.title} · {evCountdown(nextEvent.time)}</span>
             )}
-            {costOk != null && (
-              <span className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[9px] font-bold ${costOk ? 'border-white/10 bg-white/[0.04] text-emerald-400' : 'border-amber-500/25 bg-amber-500/10 text-amber-300'}`} title={`Target scalp tipikal (ATR M15 $${feed.tf.M15.atr.toFixed(2)}) ${costOk ? '≥' : '<'} 3× spread ($${(3 * spread).toFixed(2)})`}>
-                <Scale size={9} /> Biaya {costOk ? 'layak' : 'tinggi'}
+            {spreadShare !== null && (
+              <span title="Spread input dibanding jarak ke batas invalidasi zona. Komisi dan slippage belum termasuk."
+                className="inline-flex items-center gap-1 rounded-full border border-white/10 px-2 py-0.5 text-[9px] text-white/65">
+                <Scale size={9} /> Spread {(spreadShare * 100).toFixed(0)}% dari jarak invalidasi
               </span>
             )}
             <label className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] text-white/45">
@@ -2636,8 +2652,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           <header className="sticky top-0 z-30 bg-[#060a09]/95 backdrop-blur border-b border-white/[0.06]">
             <div className="px-4 h-14 flex items-center gap-3 sm:gap-4">
               <Link href="/hub" className="md:hidden text-white/50 hover:text-white shrink-0"><ArrowLeft size={18} /></Link>
-              <div className="flex items-center gap-2 shrink-0"><span className="font-black tracking-tight">XAU/USD</span><span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 ${live.status === 'live' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}`}>{live.status === 'live' ? 'Data Real' : 'Menyegarkan…'}</span></div>
-              <div className="flex items-baseline gap-2"><span className={`text-2xl font-black tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{f2(feed.price)}</span><span className={`text-xs font-bold tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{up ? '+' : ''}{feed.changePct.toFixed(2)}%</span></div>
+              <div className="flex items-center gap-2 shrink-0"><span className="font-black tracking-tight">XAU/USD</span><span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 ${live.status === 'live' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}`}>{feed.marketState === 'closed' ? 'Pasar tutup' : quoteFresh ? (feed.quoteSource ?? 'Live') : 'Data terlambat'}</span></div>
+              <div className="flex items-baseline gap-2"><span className={`text-2xl font-black tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{f2(feed.price)}</span><span className={`text-xs font-bold tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{Number.isFinite(feed.changePct) ? `${up ? '+' : ''}${feed.changePct.toFixed(2)}%` : '—'}</span></div>
               <Link href="/terminal/mapping" className="rounded-md border border-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/10">Mapping</Link>
               <div className="hidden md:flex items-center gap-4 text-[11px] text-white/50 tabular-nums"><span>H <b className="text-emerald-400/80">{f2(feed.dayHigh)}</b></span><span>L <b className="text-red-400/80">{f2(feed.dayLow)}</b></span></div>
               <div className="ml-auto flex items-center gap-3 shrink-0">

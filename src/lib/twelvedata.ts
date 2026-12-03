@@ -5,6 +5,7 @@ const SYMBOL = 'XAU/USD'
 export type TDQuote = {
   price: number; changePct: number; dayHigh: number; dayLow: number
   open: number; previousClose: number
+  source?: 'biquote' | 'Twelve Data'; timestamp?: number; marketState?: string
 }
 
 export type TDCandle = { o: number; h: number; l: number; c: number; t: number }
@@ -20,6 +21,7 @@ export async function fetchQuote(): Promise<TDQuote> {
   const j = await res.json()
   if (j.status === 'error' || j.code) throw new Error(j.message || 'Twelve Data quote error')
   return {
+    source: 'Twelve Data', timestamp: Number(j.timestamp) > 0 ? Number(j.timestamp) * 1000 : undefined,
     price: parseFloat(j.close), changePct: parseFloat(j.percent_change),
     dayHigh: parseFloat(j.high), dayLow: parseFloat(j.low),
     open: parseFloat(j.open), previousClose: parseFloat(j.previous_close),

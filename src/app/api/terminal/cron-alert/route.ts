@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
-import { mapZones } from '@/app/terminal/mapping/zones'
+import { scalpSetup } from '@/lib/scalp-setup'
+import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, adxLabel, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
 import { sendTelegram, telegramConfigured } from '@/lib/telegram'
@@ -22,7 +23,6 @@ const CONF_MIN = 66            // ambang confidence "layak masuk"
 const TRENDING_COOLDOWN = 60 * 60_000   // jangan ulang notif Trending dalam 60 mnt
 const LAYAK_COOLDOWN = 45 * 60_000      // jangan ulang notif "layak masuk" arah sama dalam 45 mnt
 
-const CROSS_SYMBOLS = 'BTC/USD,SPY,QQQ,VIXY,XAG/USD'
 const NEWS_GUARD_MS = 30 * 60_000 // News Guard: ±30 menit di sekitar rilis USD berdampak tinggi
 
 // Cek apakah SEKARANG berada dalam jendela rilis USD High-impact (ForexFactory mingguan).
@@ -42,19 +42,10 @@ async function newsGuardActive(now: number): Promise<{ active: boolean; event?: 
   } catch { return { active: false } } // kalender gagal → jangan blokir alert
 }
 
-async function fetchCross(): Promise<{ spy: CrossQuote; qqq: CrossQuote; vixy: CrossQuote; btc: CrossQuote }> {
-  const key = process.env.TWELVE_DATA_API_KEY
-  if (!key) return { spy: null, qqq: null, vixy: null, btc: null }
-  try {
-    const res = await fetch(`https://api.twelvedata.com/quote?symbol=${encodeURIComponent(CROSS_SYMBOLS)}&apikey=${key}`, { cache: 'no-store' })
-    const j = await res.json()
-    if (j.status === 'error' || j.code) return { spy: null, qqq: null, vixy: null, btc: null }
-    const q = (sym: string): CrossQuote => {
-      const v = j[sym] as { close?: string; percent_change?: string } | undefined
-      return v?.close ? { price: parseFloat(v.close), changePct: parseFloat(v.percent_change ?? '0') } : null
-    }
-    return { spy: q('SPY'), qqq: q('QQQ'), vixy: q('VIXY'), btc: q('BTC/USD') }
-  } catch { return { spy: null, qqq: null, vixy: null, btc: null } }
+async function fetchCross(): Promise<Record<'spy' | 'qqq' | 'vixy' | 'btc' | 'uup', CrossQuote>> {
+  const response = await getCrossAsset()
+  const data = response.ok ? await response.json() : {}
+  return { spy: data.SPY ?? null, qqq: data.QQQ ?? null, vixy: data.VIXY ?? null, btc: data['BTC/USD'] ?? null, uup: data.UUP ?? null }
 }
 
 const dirWord = (d: string) => d === 'BULLISH' ? 'BELI (naik)' : d === 'BEARISH' ? 'JUAL (turun)' : 'Netral'
@@ -114,12 +105,13 @@ export async function GET(req: Request) {
 
     // 2) Hitung sinyal — sama persis dengan dashboard (volume placeholder = 1, seperti UI)
     const toCandles = (arr: { o: number; h: number; l: number; c: number; t: number }[]) => arr.map(c => ({ ...c, v: 1 }))
-    const tf: Record<TF, TFData> = { M5: computeTF(toCandles(m5)), M15: computeTF(toCandles(m15)), H1: computeTF(toCandles(h1)) }
-    const macro = macroArr.length ? Object.fromEntries(macroArr.map(p => [p.key, p])) : null
     const now = Date.now()
+    const tf: Record<TF, TFData> = { M5: computeTF(toCandles(m5), 300_000, now), M15: computeTF(toCandles(m15), 900_000, now), H1: computeTF(toCandles(h1), 3_600_000, now) }
+    const macro = macroArr.length ? Object.fromEntries(macroArr.map(p => [p.key, p])) : null
     const usOpen = usMarketOpen(now)
     const riskOn = riskOnScore(cross, usOpen)
-    const sc = scores(tf, macro, null, riskOn)   // newsScore null → senti dari risk-on (sama dgn dashboard saat AI belum jalan)
+    if (Object.values(tf).some(frame => frame.candles.length < 35)) return NextResponse.json({ ok: true, skipped: 'insufficient_candles' })
+    const sc = scores(tf, macro, null, riskOn, usOpen ? cross.uup?.changePct ?? null : null)   // newsScore null → senti dari risk-on (sama dgn dashboard saat AI belum jalan)
     const conf = confluence(tf)
     const adx = tf.M15.adx
     const trendUp = tf.M15.plusDI >= tf.M15.minusDI
@@ -159,31 +151,37 @@ export async function GET(req: Request) {
     const sent: string[] = []
 
     let mappingVisits = prev.mappingVisits ?? []
-    if (mappingEnabled && quote) {
-      const bars = m5.slice(-90)
-      const kind = sc.label === 'BULLISH' && tf.M5.bias.label === 'BULLISH' && tf.M5.plusDI > tf.M5.minusDI ? 'demand'
-        : sc.label === 'BEARISH' && tf.M5.bias.label === 'BEARISH' && tf.M5.minusDI > tf.M5.plusDI ? 'supply' : null
-      const threshold = Math.max(0.5, tf.M5.atr * 0.25)
-      const nearby = mapZones(bars, now).flatMap(zone => {
-        const bar = bars[zone.index]
-        if (!bar || zone.kind !== kind) return []
-        if (kind === 'demand' ? price < zone.low : price > zone.high) return []
-        const distance = Math.max(zone.low - price, price - zone.high, 0)
-        return distance <= threshold * 1.5 ? [{ zone, distance, id: `${zone.kind}:${bar.t}` }] : []
-      }).sort((a, b) => a.distance - b.distance)
-      mappingVisits = mappingVisits.filter(id => nearby.some(item => item.id === id))
-      const candidate = nearby.find(item => item.distance <= threshold && !mappingVisits.includes(item.id))
-      if (candidate) {
-        const { zone, distance, id } = candidate
-        const result = await sendTelegram([
-          '<b>Datalitiq Mapping · XAU/USD M5</b>',
-          distance === 0 ? 'Harga di dalam zona' : 'Harga mendekati zona',
-          `Bias ${sc.label} · ${zone.kind === 'demand' ? 'Demand' : 'Supply'} ${zone.low.toFixed(2)}–${zone.high.toFixed(2)}`,
-          `Harga ${price.toFixed(2)} · Jarak ${distance.toFixed(2)} poin`,
-          'Status: Pantau. Tunggu pemicu M1.',
-          '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
-        ].join('\n'), mappingChat)
-        if (result.ok) { mappingVisits.push(id); sent.push('mapping') }
+    let mappingSignalAt = prev.mappingSignalAt
+    if (mappingEnabled && quote?.timestamp && quote.timestamp <= now + 5_000 && now - quote.timestamp < 45_000 && quote.marketState !== 'closed') {
+      const latestM5 = tf.M5.candles.at(-1)
+      const latestM15 = tf.M15.candles.at(-1)
+      const contextFresh = !!latestM5 && !!latestM15 &&
+        now - latestM5.t <= 660_000 && now - latestM15.t <= 1_860_000
+      const input = { m5, m1: [] as typeof m5, now, price, atr: tf.M5.atr, direction: tf.M15.bias.label, regime: regime.phase,
+        blocked: contextFresh ? undefined : 'Feed belum segar' }
+      const watch = scalpSetup(input)
+      const zone = watch.zone
+      const id = zone ? `${zone.kind}:${m5[zone.index]?.t}` : ''
+      const threshold = Math.max(.5, tf.M5.atr * .25)
+      if (!zone || zone.distance > threshold * 1.5) mappingVisits = []
+      if (zone && watch.ready) {
+        const m1 = await fetchCandles('M1').catch(() => [])
+        const setup = scalpSetup({ ...input, m1 })
+        const notifySignal = setup.signaled && setup.triggerAt !== mappingSignalAt
+        if (notifySignal || !mappingVisits.includes(id)) {
+          const result = await sendTelegram([
+            '<b>Datalitiq Mapping · XAU/USD</b>',
+            notifySignal ? 'Sinyal · Pemicu M1 terkonfirmasi' : 'Siap · Harga mendekati zona M5',
+            `Bias M15 ${input.direction} · ${zone.kind} ${zone.low.toFixed(2)}–${zone.high.toFixed(2)}`,
+            `Harga ${price.toFixed(2)} · Jarak ${zone.distance.toFixed(2)} poin`,
+            '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
+          ].join('\n'), mappingChat)
+          if (result.ok) {
+            mappingVisits = [id]
+            if (notifySignal) mappingSignalAt = setup.triggerAt
+            sent.push(notifySignal ? 'mapping_signal_m1' : 'mapping')
+          }
+        }
       }
     }
 
@@ -196,11 +194,11 @@ export async function GET(req: Request) {
         ``,
         `Kondisi saat ini: <b>${regime.label}</b> · Confidence ${sc.confidence}% · Harga $${price.toFixed(2)}`,
       ].join('\n'))
-      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now, mappingVisits })
+      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now, mappingVisits, mappingSignalAt })
       return NextResponse.json({ ok: true, seeded: true, sent, regime: regime.label, confidence: sc.confidence })
     }
 
-    const next: AlertState = { ...prev, lastRegime: regime.label, mappingVisits }
+    const next: AlertState = { ...prev, lastRegime: regime.label, mappingVisits, mappingSignalAt }
 
     // 4a) Notif TRENDING — rising edge + cooldown
     if (telegramConfigured() && trending && !prev.trendingActive && (now - (prev.lastTrendingAt ?? 0) > TRENDING_COOLDOWN)) {

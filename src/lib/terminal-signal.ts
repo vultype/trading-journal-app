@@ -36,7 +36,7 @@ export function rsiLast(vals: number[], period = 14): number {
     avgGain = (avgGain * (period - 1) + (d > 0 ? d : 0)) / period
     avgLoss = (avgLoss * (period - 1) + (d < 0 ? -d : 0)) / period
   }
-  if (avgLoss === 0) return 100
+  if (avgLoss === 0) return avgGain === 0 ? 50 : 100
   const rs = avgGain / avgLoss; return 100 - 100 / (1 + rs)
 }
 // ATR Wilder (smoothing) — cocok dengan ATR di TradingView.
@@ -116,9 +116,9 @@ function sessionVwap(candles: Candle[]): { arr: number[]; last: number } {
   }
   return { arr, last: arr[arr.length - 1] }
 }
-export function computeTF(candles: Candle[]): TFData {
+export function computeTF(candles: Candle[], duration?: number, now = Date.now()): TFData {
   // #1 Repaint: buang candle TERAKHIR yang masih terbentuk — semua indikator hitung dari bar TERTUTUP.
-  const c = candles.length > 30 ? candles.slice(0, -1) : candles
+  const c = duration ? candles.filter(bar => bar.t + duration <= now) : candles.length > 30 ? candles.slice(0, -1) : candles
   const closes = c.map(x => x.c)
   const ema9 = emaArr(closes, 9), ema21 = emaArr(closes, 21), rsi = rsiLast(closes), atr = atrLast(c)
   const { adx, plusDI, minusDI } = adxCalc(c)
@@ -127,8 +127,8 @@ export function computeTF(candles: Candle[]): TFData {
   const { arr: vwapArr, last: vwap } = sessionVwap(c)
   const price = closes[closes.length - 1]
   let score = 0
-  if (ema9[ema9.length - 1] > ema21[ema21.length - 1]) score += 1; else score -= 1
-  if (price > vwap) score += 1; else score -= 1
+  score += Math.sign((ema9.at(-1) ?? 0) - (ema21.at(-1) ?? 0))
+  if (Number.isFinite(price) && Number.isFinite(vwap)) score += Math.sign(price - vwap)
   if (rsi > 55) score += 1; else if (rsi < 45) score -= 1
   const bias: Bias = score >= 2 ? { label: 'BULLISH', score } : score <= -2 ? { label: 'BEARISH', score } : { label: 'NETRAL', score }
   const macd = macdCalc(closes), boll = bollinger(closes), stoch = stochastic(c), structure = marketStructure(c)
@@ -141,10 +141,15 @@ export const adxLabel = (adx: number) => adx < 20 ? 'Lemah' : adx < 25 ? 'Mulai'
 // ─────────────────────────── sentimen risiko & skor gabungan ───────────────────────────
 // Bursa saham AS (SPY/QQQ/VIXY) hanya hidup Sen-Jum 13:30-20:00 UTC. Di luar itu
 // datanya beku di penutupan → jangan dianggap sinyal segar.
+const nyClock = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/New_York', weekday: 'short', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+})
 export function usMarketOpen(now = Date.now()): boolean {
-  const d = new Date(now), day = d.getUTCDay(), min = d.getUTCHours() * 60 + d.getUTCMinutes()
-  if (day === 0 || day === 6) return false
-  return min >= 810 && min <= 1200 // 13:30–20:00 UTC (sesi reguler NYSE)
+  const parts = nyClock.formatToParts(now)
+  const part = (type: string) => parts.find(item => item.type === type)?.value
+  if (part('weekday') === 'Sat' || part('weekday') === 'Sun') return false
+  const minutes = Number(part('hour')) * 60 + Number(part('minute'))
+  return minutes >= 570 && minutes < 960
 }
 // Sentimen risiko (risk-on/off) dari SPY/QQQ/VIXY/BTC. -1 (risk-off) .. +1 (risk-on).
 // Saat bursa AS tutup, SPY/QQQ/VIXY beku → bobotnya diperkecil, andalkan BTC (24/7).
@@ -267,4 +272,12 @@ export function regimeOf(p: {
     desc: bbSqueeze ? 'volatilitas menyempit, tanpa arah jelas'
       : building ? `sideways — tren mulai terbentuk tapi belum matang (kekuatan ${strength})`
       : `sideways / tren lemah (kekuatan ${strength})` }
+}
+
+export function terminalVolatility(candles: Candle[]) {
+  if (candles.length < 41) return { ratio: null, label: 'Belum cukup' }
+  const baseline = atrLast(candles, 40)
+  if (!baseline) return { ratio: null, label: 'Belum cukup' }
+  const ratio = atrLast(candles, 7) / baseline
+  return { ratio, label: ratio < 0.75 ? 'Rendah' : ratio > 1.4 ? 'Tinggi' : 'Normal' }
 }

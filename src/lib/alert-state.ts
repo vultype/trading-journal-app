@@ -21,6 +21,7 @@ export type AlertState = {
   lastLayakDir?: 'BULLISH' | 'BEARISH'
   seededAt?: number
   mappingVisits?: string[]
+  mappingSignalAt?: number
 }
 
 const ROW_ID = 'xauusd'

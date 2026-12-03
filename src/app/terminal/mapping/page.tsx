@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
-import { atrLast, computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
+import { computeTF, efficiencyRatio, regimeOf, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
 import { mapZones, type Candle } from './zones'
@@ -20,7 +20,7 @@ function summarize(candles: Candle[], duration: number) {
   const closed = candles.filter(bar => bar.t + duration <= Date.now()).map(bar => ({ ...bar, v: 1 }))
   if (closed.length < 35) return null
   const last = closed[closed.length - 1]
-  const technical = computeTF([...closed, last])
+  const technical = computeTF(closed, duration)
   const diSpread = technical.plusDI - technical.minusDI
   const comparisons = [
     technical.ema9.at(-1)! - technical.ema21.at(-1)!,
@@ -34,15 +34,14 @@ function summarize(candles: Candle[], duration: number) {
     trendUp: diSpread >= 0, er: efficiencyRatio(closed.map(bar => bar.c), 14),
     diSpread: Math.abs(diSpread),
   })
-  const baseline = atrLast(closed.slice(0, -14))
-  const ratio = baseline > 0 ? technical.atr / baseline : null
+  const { label: volatility } = terminalVolatility(closed)
   return {
     bias: technical.bias.label,
     trend: bullish >= 62.5 ? 'Naik' : bullish <= 37.5 ? 'Turun' : 'Datar',
     regime: regime.phase === 'trending' ? 'Trending' : 'Ranging',
     adx: technical.adx.toFixed(1),
     bullish, bearish: 100 - bullish, atr: technical.atr,
-    volatility: ratio === null ? '—' : ratio >= 1.25 ? 'Tinggi' : ratio <= .8 ? 'Rendah' : 'Normal',
+    volatility,
   }
 }
 
@@ -181,7 +180,7 @@ export default function MappingPage() {
                   </div>
                 ))}
               </div>
-              <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 14 dengan ATR 14 dari 14 candle sebelumnya.</p>
+              <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
             </section>
             <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
               <MappingChart candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
