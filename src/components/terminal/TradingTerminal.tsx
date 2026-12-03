@@ -1299,6 +1299,80 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   if (cot) kLines.push(`COT: institusi ${cot.funds.net >= 0 ? 'net long' : 'net short'}, retail ${cot.retail.net >= 0 ? 'net long' : 'net short'}${cot.funds.net * cot.retail.net < 0 ? ' — berlawanan' : ''}.`)
   if (ai.data) kLines.push(`Analisa AI: ${ai.data.verdict} — ${ai.data.headline}`); else kLines.push('Jalankan "Analisa AI" untuk pandangan menyeluruh.')
   const setup = setupFromFeed(feed, live.mappingCandles, live.m1, now, !!guardEvent, regime.phase)
+  const structureRows = [
+    { tf: 'M15', weight: 40, data: feed.tf.M15, duration: BAR_MS.M15 },
+    { tf: 'H1', weight: 20, data: feed.tf.H1, duration: BAR_MS.H1 },
+    { tf: 'M5', weight: 20, data: feed.tf.M5, duration: BAR_MS.M5 },
+  ].map(row => {
+    const last = row.data.candles.at(-1)
+    const fresh = !!last && now - (last.t + row.duration) < row.duration * 2
+    const direction = row.data.structure.label === 'Uptrend' ? 1 : row.data.structure.label === 'Downtrend' ? -1 : 0
+    return { ...row, fresh, points: fresh ? direction * row.weight : 0 }
+  })
+  const structureReady = !marketStale && structureRows.every(row => row.fresh)
+  const structureScore = structureRows.reduce((sum, row) => sum + row.points, 0)
+  const aligned = structureRows.filter(row => row.points * structureScore > 0).length
+  const opposed = structureRows.some(row => row.points * structureScore < 0)
+  const structureLabel = !structureReady ? 'Data struktur belum segar' : Math.abs(structureScore) < 20
+    ? 'Netral' : `${structureScore > 0 ? 'Bullish' : 'Bearish'}${Math.abs(structureScore) >= 45 && aligned >= 2 && !opposed ? ' kuat' : ' ringan'}`
+
+  const latestM1 = live.m1.at(-1)
+  const reactionBar = live.m1.filter(bar => bar.t <= now && now - bar.t < 60_000).at(-1)
+  const recentReactionBars = live.m1.filter(bar => bar.t <= now && now - bar.t < 180_000)
+  const quoteM1 = reactionBar && feed.quoteTime && feed.quoteTime >= reactionBar.t ? feed.price : null
+  const reactionZones = marketStale ? [] : mapZones(live.mappingCandles, now).flatMap(zone => {
+    const inside = feed.price >= zone.low && feed.price <= zone.high
+    const touches = recentReactionBars.filter(bar => bar.t >= (live.mappingCandles[zone.index]?.t ?? now) + BAR_MS.M5 * 4 && bar.l <= zone.high && bar.h >= zone.low)
+    const latestTouch = touches.at(-1)
+    const bullish = zone.kind === 'demand'
+    const edge = bullish ? zone.high : zone.low
+    const invalidated = bullish ? feed.price < zone.low : feed.price > zone.high
+    const moved = latestTouch && (bullish ? feed.price > edge : feed.price < edge)
+    if (invalidated || (!inside && !moved)) return []
+    const observedAfterTouch = latestTouch && feed.quoteTime && feed.quoteTime >= latestTouch.t
+    return [{ zone, inside, moved: !!moved && !!observedAfterTouch, time: latestTouch?.t ?? 0, distance: Math.abs(feed.price - edge) }]
+  }).sort((a, b) => Number(b.inside) - Number(a.inside) || b.time - a.time || a.distance - b.distance)
+  const reaction = reactionZones[0]
+  const reactionTitle = marketStale ? 'Menunggu harga segar' : reaction?.inside
+    ? `${reaction.zone.kind === 'demand' ? 'Demand' : 'Supply'} sedang disentuh`
+    : reaction?.moved ? `Reaksi ${reaction.zone.kind === 'demand' ? 'bullish dari demand' : 'bearish dari supply'}` : 'Pantau zona M5'
+  const momentumM1 = reactionBar && quoteM1 !== null
+    ? quoteM1 > reactionBar.o ? 'Naik' : quoteM1 < reactionBar.o ? 'Turun' : 'Datar'
+    : latestM1 && now - latestM1.t < 180_000
+      ? latestM1.c > latestM1.o ? 'Naik pada candle terakhir' : latestM1.c < latestM1.o ? 'Turun pada candle terakhir' : 'Datar pada candle terakhir'
+      : 'Data M1 belum segar'
+  const StructureOverview = (
+    <div className="grid gap-3 lg:grid-cols-3">
+      <Panel title="Arah struktur" icon={GitBranch}>
+        <p className="text-xl font-bold text-white">{structureLabel}</p>
+        <p className="mt-1 text-xs text-white/60">Skor struktur {structureReady ? `${structureScore > 0 ? '+' : ''}${structureScore} / 80` : '—'} · candle tertutup</p>
+        <div className="mt-3 space-y-1.5 text-xs text-white/75">
+          {structureRows.map(row => <div key={row.tf} className="flex justify-between gap-2">
+            <span>{row.tf} · {row.fresh ? ({ Uptrend: 'Naik', Downtrend: 'Turun', Sideways: 'Menyamping' })[row.data.structure.label] : 'Data tertunda'}</span>
+            <span className="tabular-nums">{row.fresh ? `${row.points > 0 ? '+' : ''}${row.points}` : '—'}</span>
+          </div>)}
+        </div>
+      </Panel>
+      <Panel title="Reaksi harga" icon={Activity}>
+        <p className="text-xl font-bold text-white">{reactionTitle}</p>
+        {reaction && <p className="mt-1 text-xs tabular-nums text-white/70">Zona M5 {f2(reaction.zone.low)}–{f2(reaction.zone.high)}</p>}
+        <p className="mt-2 text-xs text-white/70">M1 · {marketStale ? 'Data harga tertunda' : momentumM1}{!marketStale && quoteM1 !== null ? ' · candle berjalan' : ''}</p>
+        <p className="mt-1 text-xs text-white/60">Regime M15 · {regime.label}</p>
+      </Panel>
+      <Panel title="Status setup" icon={Crosshair}>
+        <p className="text-xl font-bold text-white">{setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'}</p>
+        <p className="mt-1 text-xs text-white/70">{setup.reason}</p>
+        <ol className="mt-3 grid grid-cols-3 gap-2 text-xs" aria-label="Tahapan setup">
+          {['Pantau', 'Siap', 'Sinyal'].map((step, index) => {
+            const current = setup.signaled ? 2 : setup.ready ? 1 : 0
+            return <li key={step} aria-current={index === current ? 'step' : undefined}
+              className={`border-t-2 pt-1.5 ${index <= current ? 'border-primary text-white' : 'border-white/15 text-white/50'}`}>{step}</li>
+          })}
+        </ol>
+        <Link href="/terminal/mapping" className="mt-3 inline-block text-xs font-semibold text-primary">Lihat zona di Mapping →</Link>
+      </Panel>
+    </div>
+  )
   const zoneInvalidationDistance = setup.zone
     ? Math.abs(feed.price - (setup.side === 'demand' ? setup.zone.low : setup.zone.high))
     : 0
@@ -2690,6 +2764,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             )}
             {/* Layout gaya jurnal: kolom terbatas, irama vertikal seragam, baris = 1 pertanyaan */}
             {tab === 'ringkasan' && (isPro ? <div className="max-w-6xl mx-auto space-y-4 lg:space-y-5">
+              {StructureOverview}
               {AiPanel}
               {DecisionHero}
               {InsightStrip}
