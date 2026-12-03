@@ -2,18 +2,18 @@
 
 import { useEffect, useRef } from 'react'
 import { ColorType, createChart, type CandlestickData, type Time, type UTCTimestamp } from 'lightweight-charts'
-import { type Candle, type mapZones } from './zones'
+import { type Candle, type RankedZone } from './zones'
 
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-export function MappingChart({ target, candles, zones, selectedIndex, selectedKind }: { target: number | null; candles: Candle[]; zones: ReturnType<typeof mapZones>; selectedIndex?: number; selectedKind?: 'supply' | 'demand' }) {
+export function MappingChart({ target, candles, zones, selectedKey }: { target: number | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string }) {
   const host = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
   const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
   const plotted = useRef<CandlestickData[]>([])
-  const zoneRef = useRef<{ time: UTCTimestamp; high: number; low: number; rbs: boolean; supply: boolean; selected: boolean; priority: boolean }[]>([])
+  const zoneRef = useRef<{ time: UTCTimestamp; label: string; high: number; low: number; rbs: boolean; supply: boolean; selected: boolean; priority: boolean }[]>([])
 
   useEffect(() => {
     const el = host.current
@@ -44,7 +44,7 @@ export function MappingChart({ target, candles, zones, selectedIndex, selectedKi
         const x = chart.timeScale().timeToCoordinate(zone.time)
         const top = series.priceToCoordinate(zone.high)
         const bottom = series.priceToCoordinate(zone.low)
-        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, rbs: zone.rbs, supply: zone.supply, selected: zone.selected, priority: zone.priority }]
+        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, label: zone.label, rbs: zone.rbs, supply: zone.supply, selected: zone.selected, priority: zone.priority }]
       })
       const geometry = JSON.stringify([width, height, ratio, rects])
       if (lastGeometry !== geometry && width > 0 && height > 0) {
@@ -63,6 +63,19 @@ export function MappingChart({ target, candles, zones, selectedIndex, selectedKi
           ctx.fillRect(left, top, width - left, bottom - top)
           ctx.strokeRect(left, top, width - left, bottom - top)
         }
+        const labels = rects.filter(r => r.x < width && r.top < height && r.bottom > 0)
+          .sort((a,b) => a.top - b.top)
+        ctx.font = '600 11px system-ui'
+        let previousY = -22
+        labels.forEach((r, index) => {
+          const y = Math.max(previousY + 21, Math.min(height - 20 - (labels.length - 1 - index) * 21, Math.max(1, (r.top + r.bottom) / 2 - 9)))
+          const x = Math.max(1, width - ctx.measureText(r.label).width - 18)
+          ctx.fillStyle = '#0b1717'
+          ctx.fillRect(x, y, width - x, 18)
+          ctx.fillStyle = r.rbs ? '#7dd3fc' : r.supply ? '#fda4af' : '#6ee7b7'
+          ctx.fillText(r.label, x + 6, y + 13)
+          previousY = y
+        })
       }
       frame = requestAnimationFrame(draw)
     }
@@ -80,8 +93,8 @@ export function MappingChart({ target, candles, zones, selectedIndex, selectedKi
     const series = seriesRef.current
     if (!series) return
     zoneRef.current = zones.flatMap(zone => {
-      const start = candles[zone.index]
-      return start ? [{ time: seconds(start.t), high: zone.high, low: zone.low, rbs: !!zone.rbs, supply: zone.kind === 'supply', priority: zone.priority, selected: zone.index === selectedIndex && zone.kind === selectedKind }] : []
+      const start = candles.find(bar => bar.t >= zone.time)
+      return start ? [{ label: zone.label, time: seconds(start.t), high: zone.high, low: zone.low, rbs: !!zone.rbs, supply: zone.kind === 'supply', priority: zone.priority, selected: zone.key === selectedKey }] : []
     })
     const rows = candles.map(bar => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c }))
     const previous = plotted.current
@@ -97,7 +110,7 @@ export function MappingChart({ target, candles, zones, selectedIndex, selectedKi
       scale?.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift })
     }
     plotted.current = rows
-  }, [candles, zones, selectedIndex, selectedKind])
+  }, [candles, zones, selectedKey])
 
   useEffect(() => {
     const series = seriesRef.current

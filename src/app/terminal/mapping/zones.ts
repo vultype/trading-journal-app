@@ -1,9 +1,9 @@
 export type Candle = { t: number; o: number; h: number; l: number; c: number }
 type Zone = { rbs?: boolean; index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
 
-export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
+export function mapZones(candles: Candle[], now = Date.now(), duration = 300_000, allCandidates = false): Zone[] {
   const offset = Math.max(0, candles.length - 90)
-  const closed = candles.slice(offset).flatMap((bar, index) => bar.t + 300_000 <= now ? [{ ...bar, index: offset + index }] : [])
+  const closed = candles.slice(offset).flatMap((bar, index) => bar.t + duration <= now ? [{ ...bar, index: offset + index }] : [])
   if (closed.length < 20) return []
   const latest = closed[closed.length - 1].c
   const result: Zone[] = []
@@ -53,6 +53,7 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
       result.push(zone)
     }
   }
+  if (allCandidates) return result
   const selected: Zone[] = []
   for (const zone of result.sort((a,b) => Number(b.priority) - Number(a.priority) || b.index - a.index)) {
     const group = selected.filter(other => other.kind === zone.kind && !!other.rbs === !!zone.rbs)
@@ -60,4 +61,34 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
         !selected.some(other => other.kind === zone.kind && other.index === zone.index)) selected.push(zone)
   }
   return selected.map(zone => ({ ...zone, low: Number(zone.low.toFixed(2)), high: Number(zone.high.toFixed(2)) }))
+}
+
+export const zoneDurations = { M5: 300_000, M15: 900_000, M30: 1_800_000, H1: 3_600_000 }
+export type ZoneTF = keyof typeof zoneDurations
+export type RankedZone = Zone & { tf: ZoneTF; time: number; key: string; label: string }
+
+export function rankedZones(feeds: Partial<Record<ZoneTF, Candle[]>>, price: number, now = Date.now()): RankedZone[] {
+  if (!(price > 0)) return []
+  const candidates = (Object.keys(zoneDurations) as ZoneTF[]).flatMap(tf => {
+    const bars = feeds[tf] ?? []
+    const duration = zoneDurations[tf]
+    const last = bars.at(-1)
+    if (!last || now - last.t > duration * 3) return []
+    return mapZones(bars, now, duration, true).flatMap(zone => {
+      if (zone.kind === 'demand' ? price < zone.low : price > zone.high) return []
+      const time = bars[zone.index].t
+      const label = (zone.rbs ? 'RBS' : zone.kind === 'demand' ? 'Demand' : 'Supply') + ' ' + tf
+      const distance = Math.max(zone.low - price, price - zone.high, 0)
+      const rank = distance / (zone.priority ? 1.5 : zone.rbs ? 1.25 : 1)
+      return [{ ...zone, tf, time, key: label + ':' + time, label, rank }]
+    })
+  })
+  candidates.sort((a,b) => a.rank - b.rank || Number(b.priority) - Number(a.priority) || b.time - a.time)
+  const kept: RankedZone[] = []
+  for (const zone of candidates) {
+    const group = kept.filter(other => other.kind === zone.kind && !!other.rbs === !!zone.rbs)
+    if (group.length >= 2 || group.some(other => zone.low <= other.high && other.low <= zone.high)) continue
+    kept.push(zone)
+  }
+  return kept
 }

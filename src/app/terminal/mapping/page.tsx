@@ -9,12 +9,12 @@ import { useSubscription } from '@/hooks/useSubscription'
 import { computeTF, efficiencyRatio, regimeOf, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
-import { mapZones, type Candle } from './zones'
+import { rankedZones, type Candle } from './zones'
 
 const price = (value: number) => value.toFixed(2)
 const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-type ContextTF = 'M30' | 'H1'
+type ContextTF = 'M15' | 'M30' | 'H1'
 
 function summarize(candles: Candle[], duration: number) {
   const closed = candles.filter(bar => bar.t + duration <= Date.now()).map(bar => ({ ...bar, v: 1 }))
@@ -104,7 +104,7 @@ export default function MappingPage() {
         }
       }
     }
-    const refreshContext = () => { void refresh('M30'); void refresh('H1') }
+    const refreshContext = () => { void refresh('M15'); void refresh('M30'); void refresh('H1') }
     void refresh('M5')
     refreshContext()
     const interval = setInterval(() => { if (!document.hidden) void refresh('M5') }, 6_000)
@@ -112,7 +112,7 @@ export default function MappingPage() {
     return () => { controller.abort(); clearInterval(interval); clearInterval(contextInterval) }
   }, [userId])
 
-  const zones = useMemo(() => mapZones(candles), [candles])
+  const zones = useMemo(() => rankedZones({ M5: candles, ...context }, candles.at(-1)?.c ?? 0), [candles, context])
   const market = useMemo(() => summarize(candles, 300_000), [candles])
   const higher = useMemo(() => [
     { tf: 'M30', value: summarize(context.M30 ?? [], 1_800_000) },
@@ -121,7 +121,7 @@ export default function MappingPage() {
   if (loading || !userId) return <div className="p-6">Memeriksa sesi…</div>
   const last = candles.at(-1)
 
-  const visible = zones.map(zone => ({ ...zone, key: `${zone.kind}:${candles[zone.index]?.t}` }))
+  const visible = zones
     .filter(zone => filter === 'all' || (zone.rbs ? filter === 'rbs' : zone.kind === filter))
   const selectedZone = visible.find(zone => zone.key === selected)
   const distance = (low: number, high: number) => last ? Math.max(low - last.c, last.c - high, 0) : 0
@@ -145,9 +145,9 @@ export default function MappingPage() {
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Koneksi feed terputus. Chart menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <MappingOverallBias onTarget={setActiveTarget} userId={userId} onFocusZone={(kind, candleTime) => {
+        <MappingOverallBias zones={zones} onTarget={setActiveTarget} userId={userId} onFocusZone={(key) => {
           setFilter('all')
-          setSelected(`${kind}:${candleTime}`)
+          setSelected(key)
           document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
         }} />
         {isAdmin && (
@@ -188,9 +188,9 @@ export default function MappingPage() {
               <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
             </section>
             <div id="mapping-chart" className="grid scroll-mt-24 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
-              <MappingChart target={activeTarget} candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
+              <MappingChart target={activeTarget} candles={candles} zones={visible} selectedKey={selectedZone?.key} />
               <aside className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
-                <h2 className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona M5</h2>
+                <h2 className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona terdekat</h2>
                 <div className="flex gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
                   {(['all', 'supply', 'demand', 'rbs'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
                     className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold ${filter === value ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}
@@ -198,20 +198,20 @@ export default function MappingPage() {
                 </div>
                 {visible.length ? (
                   <ul className="space-y-2">
-                    {visible.slice().sort((a, b) => distance(a.low, a.high) - distance(b.low, b.high)).map(zone => {
+                    {visible.map(zone => {
                       const gap = distance(zone.low, zone.high)
                       const active = selected === zone.key
                       return <li key={zone.key}><button type="button" aria-pressed={active}
                         onClick={() => setSelected(active ? null : zone.key)}
                         className={`w-full rounded-lg border p-3 text-left ${active ? 'border-primary/60 bg-primary/10' : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.07]'}`}>
-                        <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.rbs ? 'RBS · Resistance menjadi support' : zone.kind === 'supply' ? 'Supply' : 'Demand'}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
+                        <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.label}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
                         <span className="mt-1 block text-sm font-bold tabular-nums">{price(zone.low)} – {price(zone.high)}</span>
                         <span className="mt-1 block text-xs text-white/55">{gap === 0 ? 'Di dalam zona' : `${price(gap)} poin ke zona`}</span>
                       </button></li>
                     })}
                   </ul>
                 ) : <p className="text-sm text-white/55">Belum ada zona untuk filter ini.</p>}
-                <p className="text-xs leading-relaxed text-white/45">Bias, tren, regime, dan zona dihitung dari candle M5 yang sudah tutup.</p>
+                <p className="text-xs leading-relaxed text-white/45">Zona dari candle tertutup M5, M15, M30 dan H1. Urutan mempertimbangkan jarak, dorongan awal dan retest.</p>
               </aside>
             </div>
           </>

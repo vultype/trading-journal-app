@@ -1,6 +1,6 @@
 import type { Candle } from './zones'
 
-export type SetupZone = { kind: 'demand' | 'supply'; low: number; high: number; time: number }
+export type SetupZone = { key?: string; label?: string; kind: 'demand' | 'supply'; low: number; high: number; time: number }
 type Touch = { plannedTarget?: number; plannedSource?: string; zone: SetupZone; touchedAt: number }
 type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string }
 type Position = EntryPlan & { entry: number; enteredAt: number }
@@ -23,7 +23,7 @@ function planTarget(zone: SetupZone, quote: number, zones: SetupZone[], fallback
 
   if (!targets.length) return {}
   return { plannedTarget: buy ? Math.min(...targets) : Math.max(...targets),
-    plannedSource: oppositeZones.length ? buy ? 'Supply M5' : 'Demand M5' : buy ? 'Resistance M15' : 'Support M15' }
+    plannedSource: oppositeZones.length ? zones.find(zone => zone.kind !== (buy ? 'demand' : 'supply') && (buy ? zone.low === Math.min(...targets) : zone.high === Math.max(...targets)))?.label ?? (buy ? 'Supply' : 'Demand') : buy ? 'Resistance M15' : 'Support M15' }
 }
 
 export function advanceMappingSetup(

@@ -22,7 +22,7 @@ import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
 import { scalpSetup } from '@/lib/scalp-setup'
-import { mapZones } from '@/app/terminal/mapping/zones'
+import { mapZones, type RankedZone } from '@/app/terminal/mapping/zones'
 import { MappingSetupLog } from '@/app/terminal/mapping/setup-log'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
@@ -978,16 +978,17 @@ function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, n
 }
 
 const mappingSteps = [
-  { label: 'Pantau', detail: 'Pantau zona M5 yang searah dengan struktur M15.' },
+  { label: 'Pantau', detail: 'Pantau zona terdekat yang searah dengan struktur M15.' },
   { label: 'Sinyal', detail: 'Harga menyentuh demand atau supply. Pantulan masih menunggu konfirmasi M1.' },
   { label: 'Boleh entry', detail: 'Candle M1 menutup melewati high atau low candle sentuhan, searah struktur M15, dengan regime trending dan target tersedia.' },
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
+export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
   userId: string
   onTarget: (price: number | null) => void
-  onFocusZone: (kind: 'supply' | 'demand', candleTime: number) => void
+  zones: RankedZone[]
+  onFocusZone: (key: string) => void
 }) {
   const now = useClock()
   const live = useLiveXauFeed(true)
@@ -1013,10 +1014,6 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
   const momentumAligned = context && (bias.direction === 'BULLISH' ? context.momentum > 15 : bias.direction === 'BEARISH' && context.momentum < -15)
   const allowEntry = !!momentumAligned && !!setup?.fresh && setup.regime === 'trending' && !guard
   const quotePrice = live.data?.price
-  const zones = useMemo(() => mapZones(live.mappingCandles).flatMap(zone => {
-    const candle = live.mappingCandles[zone.index]
-    return candle ? [{ ...zone, time: candle.t }] : []
-  }), [live.mappingCandles])
   const fallbackLevels = useMemo(() => swingLevels(closedM15 ?? []), [closedM15])
 
   useEffect(() => {
@@ -1026,9 +1023,9 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
     }))
   }, [quoteFresh, quote, quotePrice, now, zones, live.m1, bias.direction, allowEntry, fallbackLevels])
 
-  const candidate = setup?.zone
+  const candidate = zones.find(item => item.kind === (bias.direction === 'BEARISH' ? 'supply' : bias.direction === 'BULLISH' ? 'demand' : null))
   const zone = tracking?.zone ?? candidate
-  const zoneTime = tracking?.zone.time ?? (candidate ? live.mappingCandles[candidate.index]?.t : undefined)
+  const zoneKey = zone?.key
   const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
   const position = tracking && 'entry' in tracking ? tracking : null
   const activeTarget = finished ? null : tracking?.plannedTarget ?? null
@@ -1046,7 +1043,7 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
       bias.direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
         ? 'Zona tersentuh. Tunggu struktur M15 searah.' : 'Tunggu close M1 melewati candle sentuhan dan adanya target.'
     : tracking?.status === 'confirmed' ? 'Menunggu harga berikutnya untuk memulai simulasi.' :
-      setup?.reason ?? 'Menunggu data candle M5, M15, H1, dan M1.'
+      !setup?.fresh ? 'Menunggu feed segar.' : candidate ? 'Menunggu harga masuk ke zona terpilih.' : 'Menunggu zona searah struktur M15.'
   const updateTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString('id-ID', {
     timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit',
   })
@@ -1055,18 +1052,19 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
     <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <section aria-labelledby="mapping-setup-title" className="min-w-0 rounded-2xl border border-white/10 bg-[#0b1110] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <p className="text-xs font-semibold text-white/60">Status setup XAU/USD</p>
+          <p className="text-lg font-bold text-white">XAU/USD · Setup Trading</p>
           {quote && <span className="text-xs tabular-nums text-white/55">{quoteFresh ? 'Update' : 'Harga terakhir'} {updateTime(quote)} WIB</span>}
         </div>
-        <h2 id="mapping-setup-title" className="mt-1 text-2xl font-bold tracking-tight text-white" role="status">
-          {title}
+        <h2 id="mapping-setup-title" className="mt-4 inline-flex rounded-xl border border-primary/30 bg-primary/10 px-3 py-1.5 text-lg font-bold text-primary" role="status">
+          {title === 'Sinyal' ? 'Sinyal aktif' : title}
         </h2>
+        {stage === 1 && <span className="ml-2 inline-block rounded-lg border border-amber-400/30 px-2 py-1 text-xs text-amber-300">Menunggu konfirmasi M1</span>}
         <div className="mt-4 grid grid-cols-4 gap-1.5 sm:gap-2" role="group" aria-label="Tahapan setup">
           {mappingSteps.map(({ label }, index) => (
             <button key={label} type="button" aria-current={stage === index && !guard && quoteFresh ? 'step' : undefined}
               aria-pressed={inspectedStep === index} onClick={() => setInspectedStep(inspectedStep === index ? null : index)}
               className={`min-h-11 rounded-md border-t-2 px-1 pt-1.5 text-[10px] font-semibold leading-tight hover:bg-white/10 focus-visible:outline-2 focus-visible:outline-primary sm:text-xs ${index <= stage ? 'border-primary text-white' : 'border-white/15 text-white/55'} ${inspectedStep === index ? 'bg-white/10' : ''}`}>
-              {label}
+              <span aria-hidden="true" className="mb-1 block text-base">{index < stage ? '✓' : index === stage ? '◉' : '○'}</span>{label}
             </button>
           ))}
         </div>
@@ -1074,10 +1072,10 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
           {inspectedStep !== null ? <p>{detailStep.detail}</p> : position
             ? <p><b className="text-white">{positionSide} simulasi</b> · mulai {updateTime(position.enteredAt)} WIB{!quoteFresh && !finished ? ' · pembaruan harga tertunda' : ''}</p>
             : <p><b className="text-white">{stage === 1 ? 'Zona tersentuh' : 'Yang ditunggu'}</b> · {waiting}</p>}
-          {zone && zoneTime !== undefined && <button type="button"
-            onClick={() => onFocusZone(zone.kind, zoneTime)}
-            className="mt-2 inline-flex min-h-8 items-center gap-1.5 text-xs font-semibold text-primary hover:underline">
-            <Crosshair size={13} /> Lihat {zone.kind} {f2(zone.low)}–{f2(zone.high)} di chart
+          {zone && zoneKey && <button type="button"
+            onClick={() => onFocusZone(zoneKey)}
+            className="mt-3 flex w-full flex-wrap items-center justify-between gap-2 text-xs font-semibold text-primary hover:underline">
+            <span className="border-l-2 border-primary pl-2 text-left"><span className="block text-xs text-white/60">{zone.label}</span><strong className="text-lg tabular-nums text-white">{f2(zone.low)} – {f2(zone.high)}</strong></span><span className="rounded-lg border border-primary/30 px-2 py-1">Lihat di chart ↗</span>
             {gap !== null && <span className="font-normal text-white/60">· {gap === 0 ? 'Dalam zona' : `${f2(gap)} poin`}</span>}
           </button>}
           {position && <div className="mt-3 space-y-2">
@@ -1092,12 +1090,17 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
         </div>
       </section>
       <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">
-      <h2 className="text-xs font-semibold text-white/55">Kesimpulan Dashboard</h2>
+      <h2 className="text-lg font-bold text-white">Ringkasan Market</h2>
       {result ? (
         <>
-          <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-            <span className={`text-xl font-bold ${dirColor(bias.direction)}`}>{setup?.fresh ? bias.direction : 'Menunggu data segar'}</span>
-            <span className="text-xs tabular-nums text-white/60">Skor lintas aset {Math.round(result.overall)} · Keyakinan model {result.confidence}%</span>
+          <div className="mt-4 grid grid-cols-[minmax(0,1.3fr)_1fr_1fr] items-center gap-2">
+            <span className={`break-words text-xl sm:text-3xl font-bold ${dirColor(bias.direction)}`}>{setup?.fresh ? bias.direction : 'Menunggu data segar'}</span>
+            <div className="border-l border-white/10 pl-2 text-xs text-white/60">Lintas aset<strong className="mt-1 block text-xl text-white">{Math.round(result.overall)}</strong></div>
+            <div className="border-l border-white/10 pl-2 text-xs text-white/60">Keyakinan model<strong className="mt-1 block text-xl text-white">{result.confidence}%</strong></div>
+          </div>
+          <div className="mt-4 space-y-1.5 text-sm">
+            {[['Regime M15', context?.regime.label], ['Momentum M5 / M15', context?.momentumLabel]].map(([label,value]) =>
+              <div key={label} className="flex justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2"><span className="text-white/60">{label}</span><strong>{value}</strong></div>)}
           </div>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             {([['Makro', result.macro], ['Teknikal', result.tech], ['Sentimen', result.senti]] as const).map(([label, score]) => (
@@ -1109,7 +1112,7 @@ export function MappingOverallBias({ userId, onTarget, onFocusZone }: {
           </dl>
         </>
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
-      {result && <p className="mt-3 text-xs text-white/65">Regime M15 · {context?.regime.label} · Momentum M5/M15 · {context?.momentumLabel}</p>}
+      
       </section>
       <MappingSetupLog key={userId} userId={userId} completed={finished ? tracking : null} />
     </div>
