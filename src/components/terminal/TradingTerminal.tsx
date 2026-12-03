@@ -78,11 +78,13 @@ function useLiveXauFeed() {
   const [data, setData] = useState<LiveXau | null>(null)
   const [status, setStatus] = useState<'loading' | 'live' | 'error'>('loading')
   const [quoteAt, setQuoteAt] = useState<number | null>(null)
+  const [missingTf, setMissingTf] = useState<TF[]>(TFS)
   const [candlesAt, setCandlesAt] = useState<number | null>(null)
   const [htfAt, setHtfAt] = useState<number | null>(null)
   const candlesRef = useRef<Partial<Record<TF | HTF, Candle[]>>>({})
   useEffect(() => {
     let stopped = false
+    const pendingCandles = new Set<TF | HTF>()
     async function pollQuote() {
       try { const j = await (await fetch('/api/terminal/quote')).json(); if (j.error) throw new Error(j.error); if (stopped) return
         setData(prev => prev ? { ...prev, price: j.price, ...deriveDay(candlesRef.current, j.price) } : prev); setStatus('live'); setQuoteAt(Date.now())
@@ -101,25 +103,37 @@ function useLiveXauFeed() {
       setStatus('live')
     }
     async function pollCandles(tf: TF | HTF) {
-      try { const arr = await (await fetch(`/api/terminal/candles?tf=${tf}`)).json(); if (stopped || !Array.isArray(arr) || !arr.length) return
-        candlesRef.current[tf] = arr.map((c: { o: number; h: number; l: number; c: number; t: number }) => ({ ...c, v: 1 }))
+      if (pendingCandles.has(tf)) return
+      pendingCandles.add(tf)
+      try {
+        const response = await fetch(`/api/terminal/candles?tf=${tf}`, { signal: AbortSignal.timeout(12_000) })
+        const rows: unknown = await response.json()
+        if (stopped || !response.ok || !Array.isArray(rows)) return
+        const valid = rows.filter(row => row && [row.o, row.h, row.l, row.c, row.t].every(Number.isFinite))
+        if (!valid.length) return
+        candlesRef.current[tf] = valid.map(row => ({ ...row, v: 1 }))
+        setMissingTf(TFS.filter(timeframe => !candlesRef.current[timeframe]))
         rebuild()
         if (TFS.includes(tf as TF)) setCandlesAt(Date.now()); else setHtfAt(Date.now())
-      } catch { }
+      } catch {
+        // Jadwal polling berikutnya mencoba lagi tanpa membuang candle yang sudah dimuat.
+      } finally {
+        pendingCandles.delete(tf)
+      }
     }
     const hidden = () => typeof document !== 'undefined' && document.hidden
     const missing = () => { for (const tf of [...TFS, ...HTFS]) if (!candlesRef.current[tf]) pollCandles(tf) }
     const complete = () => TFS.every(tf => candlesRef.current[tf])
     TFS.forEach(pollCandles); HTFS.forEach(pollCandles); pollQuote()
     const qId = setInterval(() => { if (!hidden()) pollQuote() }, 8_000)
-    const eId = setInterval(() => { if (!complete()) missing() }, 10_000)
+    const eId = setInterval(() => { if (!hidden() && !complete()) missing() }, 10_000)
     const cId = setInterval(() => { if (complete() && !hidden()) TFS.forEach(pollCandles) }, 60_000)
     const hId = setInterval(() => { if (!hidden()) HTFS.forEach(pollCandles) }, 300_000)
     const onVis = () => { if (!hidden()) pollQuote() }
     document.addEventListener('visibilitychange', onVis)
     return () => { stopped = true; clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
   }, [])
-  return { data, status, quoteAt, candlesAt, htfAt }
+  return { data, status, quoteAt, candlesAt, htfAt, missingTf }
 }
 function useCrossAsset() {
   const [map, setMap] = useState<Record<string, CrossQuote> | null>(null)
@@ -914,7 +928,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <div className="mx-auto max-w-6xl space-y-4">
         <div className="flex items-center gap-2 text-sm text-white/70" role="status">
           {live.status === 'error' ? <WifiOff className="size-4 text-red-400" /> : <Radio className="size-4 animate-pulse text-primary" />}
-          <span>Menunggu candle XAU/USD M5, M15, dan H1 untuk mengaktifkan Analisa AI. Terminal mencoba lagi otomatis.</span>
+          <span>Menunggu candle XAU/USD {live.missingTf.join(', ')} untuk mengaktifkan Analisa AI. Terminal mencoba lagi otomatis.</span>
           <Link href="/terminal/mapping" className="rounded-md border border-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/10">Mapping</Link>
         </div>
         <TradingViewChart symbol="OANDA:XAUUSD" chartStyle="2" height={520} />
@@ -2526,6 +2540,11 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
                       </button>
                     )
                   })}
+                  {g === 'Analisa' && (
+                    <Link href="/terminal/mapping" className="flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-[12px] font-semibold text-white/45 hover:bg-white/[0.04] hover:text-white/80">
+                      <Layers size={15} /> Mapping
+                    </Link>
+                  )}
                 </div>
               </div>
             ))}
