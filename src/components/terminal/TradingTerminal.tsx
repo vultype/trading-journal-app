@@ -855,6 +855,57 @@ const LOCKED_TAB_META: Record<string, { title: string; tagline: string; benefits
 }
 
 // ─────────────────────────── PAGE ───────────────────────────
+function terminalMacroBlend(macroTech: MacroTechFeed, yieldStale: boolean) {
+  if (!macroTech.uup || !macroTech.ief) return null
+  const blend = macroCandleBlend(macroTech.uup, macroTech.ief)
+  return { ...blend, yieldImpact: yieldStale ? 0 : blend.yieldImpact }
+}
+
+function terminalBias(tf: Record<TF, TFData>, macro: ReturnType<typeof useMacro>['map'],
+  cross: ReturnType<typeof useCrossAsset>, now: number, fastMacro: ReturnType<typeof terminalMacroBlend>) {
+  return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), cross.uup?.changePct ?? null, fastMacro)
+}
+
+export function MappingOverallBias() {
+  const now = useClock()
+  const live = useLiveXauFeed()
+  const cross = useCrossAsset()
+  const { map: macro } = useMacro()
+  const macroTech = useMacroCandleFeed()
+  const calendar = useCalendar()
+  const result = useMemo(() => {
+    if (!live.data) return null
+    const yieldStale = macroTech.yieldStaleMin != null && macroTech.yieldStaleMin > STALE_MIN
+    return terminalBias(live.data.tf, macro, cross, now, terminalMacroBlend(macroTech, yieldStale))
+  }, [live.data, macro, cross, now, macroTech])
+  const stale = live.data && now - live.data.lastCandleT > 15 * 60_000
+  const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
+
+  return (
+    <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">
+      <h2 className="text-xs font-semibold text-white/55">Kesimpulan Dashboard</h2>
+      {result ? (
+        <>
+          <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+            <span className={`text-xl font-bold ${dirColor(result.label)}`}>{result.label === 'NETRAL' ? 'Netral · Tunggu' : result.label === 'BULLISH' ? 'Bias Bullish' : 'Bias Bearish'}</span>
+            <span className="text-xs tabular-nums text-white/60">Skor {Math.round(result.overall)} · Keyakinan model {result.confidence}%</span>
+          </div>
+          <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
+            {([['Makro', result.macro], ['Teknikal', result.tech], ['Sentimen', result.senti]] as const).map(([label, score]) => (
+              <div key={label} className="rounded-lg bg-white/[0.04] p-2">
+                <dt className="text-white/60">{label}</dt>
+                <dd className="mt-1 font-semibold tabular-nums">{score > 0 ? '+' : ''}{Math.round(score)}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
+      ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
+      {stale && <p className="mt-2 text-xs text-amber-300">Feed M5 belum diperbarui. Bias memakai data terakhir.</p>}
+      {guard && <p className="mt-2 text-xs font-semibold text-amber-300">News Guard · {guard.title}</p>}
+    </section>
+  )
+}
+
 export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'free' | 'pro'; isAdmin?: boolean }) {
   const isPro = plan === 'pro'
   const now = useClock()
@@ -961,8 +1012,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // padahal emas sedang bergerak live. Karena itu kontribusinya DINOLKAN, bukan
   // sekadar diberi label — skor yang salah lebih berbahaya daripada skor kosong.
   const yieldStale = macroTech.yieldStaleMin != null && macroTech.yieldStaleMin > STALE_MIN
-  const fastMacroRaw = macroTechReady ? macroCandleBlend(macroTech.uup!, macroTech.ief!) : null
-  const fastMacro = fastMacroRaw ? { ...fastMacroRaw, yieldImpact: yieldStale ? 0 : fastMacroRaw.yieldImpact } : null
+  const fastMacro = terminalMacroBlend(macroTech, yieldStale)
   const macroM15Raw = macroTechReady ? macroCandleImpact(macroTech.uup!.M15, macroTech.ief!.M15) : null
   const macroM15 = macroM15Raw ? { ...macroM15Raw, yieldImpact: yieldStale ? 0 : macroM15Raw.yieldImpact } : null
   // Ringkasan makro per-candle (M5/M15/H1) — dipakai panel Makro MTF sekaligus
@@ -977,7 +1027,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       blend: fastMacro,
     }
   })() : null
-  const sc = scores(feed.tf, macro, null, riskOn, cross.uup?.changePct ?? null, fastMacro)
+  const sc = terminalBias(feed.tf, macro, cross, now, fastMacro)
   const conf = confluence(feed.tf)
   const dir = sc.label
   const m5 = feed.tf.M5.candles

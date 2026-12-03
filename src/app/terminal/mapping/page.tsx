@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { useSubscription } from '@/hooks/useSubscription'
 import { atrLast, computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
+import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
 import { mapZones, type Candle } from './zones'
 
@@ -127,6 +128,7 @@ export default function MappingPage() {
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Koneksi feed terputus. Chart menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
+        <MappingOverallBias />
         {last && (
           <>
             <div className="grid grid-cols-3 gap-2 sm:gap-3">
