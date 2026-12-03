@@ -7,55 +7,50 @@ import {
   type TF,
 } from './twelvedata'
 
-const BASE = 'https://api-fxpractice.oanda.com/v3'
-const GOLD = 'XAU_USD'
+const BASE = 'https://biquote.io/api/XAUUSD'
+const INTERVAL: Record<TF, string> = { M1: '1m', M5: '5m', M15: '15m', H1: '1h', H4: '4h', D1: '1d' }
 
-type Candle = {
-  time: string
-  complete: boolean
-  mid: { o: string; h: string; l: string; c: string }
+type Bar = {
+  openTime: string
+  open: number
+  high: number
+  low: number
+  close: number
+  isOpen: boolean
 }
 
-type Pricing = {
-  prices: { closeoutBid: string; closeoutAsk: string }[]
-}
+type Tick = { mid: number; timestamp: string; stale: boolean; marketState: string }
 
 async function request<T>(path: string, revalidate: number): Promise<T> {
   const response = await fetch(`${BASE}${path}`, {
-    headers: { Authorization: `Bearer ${process.env.OANDA_API_TOKEN}` },
     next: { revalidate },
     signal: AbortSignal.timeout(4_000),
   })
-  if (!response.ok) throw new Error(`OANDA HTTP ${response.status}`)
+  if (!response.ok) throw new Error(`biquote HTTP ${response.status}`)
   return response.json() as Promise<T>
 }
 
 async function candles(tf: TF, count: number): Promise<(TDCandle & { complete: boolean })[]> {
-  const params = new URLSearchParams({ granularity: tf === 'D1' ? 'D' : tf, price: 'M', count: String(count) })
-  const data = await request<{ candles: Candle[] }>(
-    `/instruments/${GOLD}/candles?${params}`,
-    tf === 'D1' ? 60 : 30,
-  )
-  const bars = data.candles.map(({ mid, time, complete }) => ({
-    o: Number(mid.o), h: Number(mid.h), l: Number(mid.l),
-    c: Number(mid.c), t: Date.parse(time), complete,
+  const params = new URLSearchParams({ interval: INTERVAL[tf], limit: String(count) })
+  const data = await request<{ bars: Bar[] }>(`/ohlc?${params}`, tf === 'D1' ? 60 : 30)
+  const bars = data.bars.map(bar => ({
+    o: bar.open, h: bar.high, l: bar.low, c: bar.close,
+    t: Date.parse(bar.openTime), complete: bar.isOpen === false,
   }))
   if (!bars.length || bars.some(({ o, h, l, c, t }) =>
     ![o, h, l, c].every(value => Number.isFinite(value) && value > 0) || !Number.isFinite(t)
-  )) throw new Error('OANDA candle tidak valid')
+  )) throw new Error('biquote candle tidak valid')
   return bars.sort((a, b) => a.t - b.t)
 }
 
 async function withFallback<T>(primary: () => Promise<T>, fallback: () => Promise<T>): Promise<T> {
-  if (process.env.OANDA_API_TOKEN) {
-    try {
-      return await primary()
-    } catch (error) {
-      if (!process.env.TWELVE_DATA_API_KEY) throw error
-      console.warn('OANDA tidak tersedia, memakai Twelve Data', error instanceof Error ? error.name : 'Error')
-    }
+  try {
+    return await primary()
+  } catch (error) {
+    if (!process.env.TWELVE_DATA_API_KEY) throw error
+    console.warn('biquote tidak tersedia, memakai Twelve Data', error instanceof Error ? error.name : 'Error')
+    return fallback()
   }
-  return fallback()
 }
 
 export function fetchCandles(tf: TF, symbol = 'XAU/USD'): Promise<TDCandle[]> {
@@ -69,21 +64,17 @@ export function fetchCandles(tf: TF, symbol = 'XAU/USD'): Promise<TDCandle[]> {
 
 export function fetchQuote(): Promise<TDQuote> {
   return withFallback(async () => {
-    const account = process.env.OANDA_ACCOUNT_ID
-    if (!account) throw new Error('OANDA_ACCOUNT_ID belum diset')
-    const [pricing, daily] = await Promise.all([
-      request<Pricing>(`/accounts/${encodeURIComponent(account)}/pricing?instruments=${GOLD}`, 5),
+    const [tick, daily] = await Promise.all([
+      request<Tick>('', 5),
       candles('D1', 3),
     ])
-    const current = pricing.prices[0]
-    const bid = Number(current?.closeoutBid)
-    const ask = Number(current?.closeoutAsk)
     const day = daily.at(-1)
     const previous = daily.at(-2)
-    if (!Number.isFinite(bid) || bid <= 0 || !Number.isFinite(ask) || ask < bid || !day || !previous?.complete) {
-      throw new Error('OANDA quote tidak valid')
+    const price = tick.mid
+    if (!Number.isFinite(price) || price <= 0 || !Number.isFinite(Date.parse(tick.timestamp)) ||
+        (tick.stale && tick.marketState !== 'closed') || !day || !previous?.complete) {
+      throw new Error('biquote quote tidak valid atau kedaluwarsa')
     }
-    const price = (bid + ask) / 2
     return {
       price,
       changePct: (price / previous.c - 1) * 100,
@@ -98,7 +89,7 @@ export function fetchQuote(): Promise<TDQuote> {
 export function fetchDailyPivots() {
   return withFallback(async () => {
     const previous = (await candles('D1', 3)).filter(bar => bar.complete).at(-1)
-    if (!previous) throw new Error('OANDA pivot tidak tersedia')
+    if (!previous) throw new Error('biquote pivot tidak tersedia')
     const { h, l, c } = previous
     const P = (h + l + c) / 3
     return { P, R1: 2 * P - l, R2: P + h - l, S1: 2 * P - h, S2: P - h + l }
