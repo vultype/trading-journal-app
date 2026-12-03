@@ -32,7 +32,7 @@ async function request<T>(path: string, revalidate: number): Promise<T> {
 
 async function candles(tf: TF, count: number): Promise<(TDCandle & { complete: boolean })[]> {
   const params = new URLSearchParams({ interval: INTERVAL[tf], limit: String(count) })
-  const data = await request<{ bars: Bar[] }>(`/ohlc?${params}`, tf === 'D1' ? 60 : 30)
+  const data = await request<{ bars: Bar[] }>(`/ohlc?${params}`, tf === 'D1' ? 60 : tf === 'M5' ? 5 : 30)
   const bars = data.bars.map(bar => ({
     o: bar.open, h: bar.high, l: bar.low, c: bar.close,
     t: Date.parse(bar.openTime), complete: bar.isOpen === false,

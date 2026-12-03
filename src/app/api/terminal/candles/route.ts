@@ -17,7 +17,8 @@ const ALLOWED_SYMBOLS = new Set([
 ])
 const cache = new Map<string, { data: Awaited<ReturnType<typeof fetchCandles>>; at: number }>()
 // TF besar (H4/D1) berubah lambat → cache lebih lama biar hemat kredit.
-const ttl = (tf: TF) => (tf === 'D1' ? 30 * 60_000 : tf === 'H4' ? 10 * 60_000 : 45_000)
+const ttl = (tf: TF, symbol: string) => (tf === 'M5' && symbol === 'XAU/USD' ? 5_000 : ttlForTimeframe(tf))
+const ttlForTimeframe = (tf: TF) => (tf === 'D1' ? 30 * 60_000 : tf === 'H4' ? 10 * 60_000 : 45_000)
 
 export async function GET(req: Request) {
   const url = new URL(req.url)
@@ -29,7 +30,7 @@ export async function GET(req: Request) {
   const cacheKey = `${symbol}:${tf}`
   const now = Date.now()
   const hit = cache.get(cacheKey)
-  if (hit && now - hit.at < ttl(tf)) return NextResponse.json(hit.data)
+  if (hit && now - hit.at < ttl(tf, symbol)) return NextResponse.json(hit.data)
   try {
     const data = await fetchCandles(tf, symbol)
     cache.set(cacheKey, { data, at: now })

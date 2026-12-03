@@ -4,6 +4,8 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { useSubscription } from '@/hooks/useSubscription'
+import { computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
+import { MappingChart } from './chart'
 import { mapZones, type Candle } from './zones'
 
 const price = (value: number) => value.toFixed(2)
@@ -46,20 +48,31 @@ export default function MappingPage() {
       }
     }
     void refresh()
-    const interval = setInterval(() => { if (!document.hidden) void refresh() }, 30_000)
+    const interval = setInterval(() => { if (!document.hidden) void refresh() }, 6_000)
     return () => { controller.abort(); clearInterval(interval) }
   }, [userId])
 
   const zones = useMemo(() => mapZones(candles), [candles])
+  const market = useMemo(() => {
+    const closed = candles.filter(bar => bar.t + 300_000 <= Date.now())
+    if (closed.length < 35) return null
+    // computeTF mengabaikan elemen terakhir. Gandakan bar tertutup terakhir sebagai placeholder.
+    const technical = computeTF([...closed, closed[closed.length - 1]].map(bar => ({ ...bar, v: 1 })))
+    const diSpread = technical.plusDI - technical.minusDI
+    const regime = regimeOf({
+      bbSqueeze: technical.boll.squeeze, adx: technical.adx, adxTrend: technical.adxTrend,
+      trendUp: diSpread >= 0, er: efficiencyRatio(closed.map(bar => bar.c), 14),
+      diSpread: Math.abs(diSpread),
+    })
+    return {
+      bias: technical.bias.label,
+      trend: Math.abs(diSpread) < 3 ? 'Datar' : diSpread > 0 ? 'Naik' : 'Turun',
+      regime: regime.phase === 'trending' ? 'Trending' : 'Ranging',
+      adx: technical.adx.toFixed(1),
+    }
+  }, [candles])
   if (loading || !userId) return <div className="p-6">Memeriksa sesi…</div>
-
   const last = candles.at(-1)
-  const low = Math.min(...candles.map(bar => bar.l))
-  const high = Math.max(...candles.map(bar => bar.h))
-  const pad = Math.max((high - low) * 0.06, 0.01)
-  const y = (p: number) => 18 + (high + pad - p) / (high - low + 2 * pad) * 370
-  const step = 850 / Math.max(candles.length, 1)
-  const x = (i: number) => 14 + i * step + step / 2
 
   return (
     <main className="min-h-screen bg-[#060a09] px-4 py-7 text-white">
@@ -73,29 +86,19 @@ export default function MappingPage() {
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
         {last && (
           <>
-            <div className="overflow-x-auto rounded-xl border border-white/10 bg-[#0b1110]">
-              <svg viewBox="0 0 980 425" className="block w-full min-w-[660px]" role="img" aria-label="Chart candle XAU/USD lima menit dengan zona supply merah dan demand hijau">
-                <title>Zona supply dan demand XAU/USD M5</title>
-                {Array.from({ length: 6 }, (_, i) => {
-                  const p = high + pad - (high - low + 2 * pad) * i / 5
-                  return <g key={i}><line x1="14" x2="884" y1={y(p)} y2={y(p)} stroke="#23302e" /><text x="893" y={y(p) + 4} fill="#a5b5b1" fontSize="12">{price(p)}</text></g>
-                })}
-                {zones.map(zone => {
-                  const color = zone.kind === 'supply' ? '#f87171' : '#34d399'
-                  return <rect key={zone.index + zone.kind} x={x(zone.index)} y={y(zone.high)} width={884 - x(zone.index)} height={y(zone.low) - y(zone.high)} fill={color} fillOpacity=".19" stroke={color} strokeOpacity=".75">
-                    <title>{zone.kind} {price(zone.low)}–{price(zone.high)}</title>
-                  </rect>
-                })}
-                {candles.map((bar, i) => {
-                  const color = bar.c >= bar.o ? '#34d399' : '#f87171'
-                  return <g key={bar.t}>
-                    <line x1={x(i)} x2={x(i)} y1={y(bar.h)} y2={y(bar.l)} stroke={color} />
-                    <rect x={x(i) - step * .28} width={step * .56} y={y(Math.max(bar.o, bar.c))} height={Math.max(1, Math.abs(y(bar.o) - y(bar.c)))} fill={color} />
-                    {i % 12 === 0 && <text x={x(i)} y="412" fill="#a5b5b1" fontSize="11">{time.format(bar.t)}</text>}
-                  </g>
-                })}
-              </svg>
+            <div className="grid grid-cols-3 gap-2">
+              {[
+                ['Bias M5', market?.bias],
+                ['Tren M5', market ? `${market.trend} · ADX ${market.adx}` : null],
+                ['Regime M5', market?.regime],
+              ].map(([label, value]) => (
+                <div key={label} className="rounded-lg border border-white/10 p-3">
+                  <div className="text-xs text-white/55">{label}</div>
+                  <div className="mt-1 text-sm font-semibold">{value ?? 'Data belum cukup'}</div>
+                </div>
+              ))}
             </div>
+            <MappingChart candles={candles} zones={zones} />
             {zones.length ? (
               <ul className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
                 {zones.map(zone => <li key={zone.index + zone.kind} className="rounded-lg border border-white/10 p-3">
