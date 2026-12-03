@@ -34,7 +34,7 @@ import { TerminalAiPanel } from './TerminalAiPanel'
 import { TerminalScopeAnalysis } from './TerminalScopeAnalysis'
 import { MacroComparisonChart, LintasAsetSection, InflasiSection, CotSection } from './MacroDeepDive'
 import { TerminalNewsAnalysis } from './TerminalNewsAnalysis'
-import { type Macd, type Boll, type Stoch, type Structure } from '@/lib/indicators'
+import { marketStructure, type Macd, type Boll, type Stoch, type Structure } from '@/lib/indicators'
 import {
   TFS, clamp, terminalVolatility, adxLabel, computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, usMarketOpen,
   macroCandleImpact, macroCandleBlend,
@@ -441,6 +441,60 @@ function swingLevels(candles: Candle[], left = 3, right = 3, lookback = 70): { h
   }
   return { highs, lows }
 }
+// Replay closed candles so a reload does not reset the confirmed direction.
+function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boundary: number | null; brokenDirection: Dir } {
+  let direction: Dir = 'NETRAL'
+  let brokenDirection: Dir = 'NETRAL'
+  let boundary: number | null = null
+  let m15Count = 0
+  let candidate: Dir = 'NETRAL'
+  let candidateLevel: number | undefined
+  let previous: Candle | undefined
+
+  for (const bar of m5) {
+    const before = m15Count
+    while (m15Count < m15.length && m15[m15Count].t + BAR_MS.M15 <= bar.t + BAR_MS.M5) m15Count++
+    if (m15Count !== before) {
+      const history = m15.slice(0, m15Count)
+      const trend = marketStructure(history).label
+      candidate = trend === 'Uptrend' ? 'BULLISH' : trend === 'Downtrend' ? 'BEARISH' : 'NETRAL'
+      const swings = swingLevels(history)
+      candidateLevel = candidate === 'BULLISH' ? swings.lows.at(-1) : candidate === 'BEARISH' ? swings.highs.at(-1) : undefined
+    }
+    const prior = previous?.t === bar.t - BAR_MS.M5 ? previous : undefined
+    previous = bar
+    if (!prior) continue
+
+    if (direction !== 'NETRAL' && boundary !== null) {
+      const support = direction === 'BULLISH'
+      const protectedLevel = boundary
+      const breaks = (price: number) => support ? price < protectedLevel : price > protectedLevel
+      if (breaks(prior.c) && breaks(bar.c)) {
+        brokenDirection = direction
+        direction = 'NETRAL'
+        continue
+      }
+      if (candidate === direction && candidateLevel !== undefined && !breaks(bar.c)) {
+        const tighterBoundary: number = support ? Math.max(boundary, candidateLevel) : Math.min(boundary, candidateLevel)
+        if (support ? Math.min(prior.c, bar.c) > tighterBoundary : Math.max(prior.c, bar.c) < tighterBoundary) boundary = tighterBoundary
+      }
+      continue
+    }
+
+    if (candidate === 'NETRAL' || candidateLevel === undefined) continue
+    const entryBoundary: number = candidate === brokenDirection && boundary !== null ? boundary : candidateLevel
+    const bothOnSide = candidate === 'BULLISH'
+      ? Math.min(prior.c, bar.c) > entryBoundary
+      : Math.max(prior.c, bar.c) < entryBoundary
+    if (bothOnSide) {
+      direction = candidate
+      boundary = entryBoundary
+      brokenDirection = 'NETRAL'
+    }
+  }
+  return { direction, boundary, brokenDirection }
+}
+
 const dirColor = (l: string) => l === 'BULLISH' || l === 'Bullish' || l === 'bullish' ? 'text-emerald-400' : l === 'BEARISH' || l === 'Bearish' || l === 'bearish' ? 'text-red-400' : 'text-white/60'
 const dirBg = (l: string) => l === 'BULLISH' || l === 'Bullish' ? 'bg-emerald-500/15 text-emerald-400' : l === 'BEARISH' || l === 'Bearish' ? 'bg-red-500/15 text-red-400' : 'bg-white/10 text-white/60'
 
@@ -1012,6 +1066,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const pendingSig = useRef<{ label: string; since: number } | null>(null)
 
   const clock = useMemo(() => new Date(now).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }), [now])
+  const closedM5 = live.data?.tf.M5.candles
+  const closedM15 = live.data?.tf.M15.candles
+  const confirmedBias = useMemo(() => confirmedScalpBias(closedM5 ?? [], closedM15 ?? []), [closedM5, closedM15])
   const session = sessionSummary([], now).find(row => row.status === 'berlangsung')?.name ?? 'Di luar sesi pantau'
 
   if (!live.data) return (
@@ -1068,7 +1125,6 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   })() : null
   const sc = terminalBias(feed.tf, macro, cross, now)
   const conf = confluence(feed.tf)
-  const dir = sc.label
   const m5 = feed.tf.M5.candles
   const volatility = terminalVolatility(m5)
   const volRatio = volatility.ratio ?? 1
@@ -1313,8 +1369,12 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const structureScore = structureRows.reduce((sum, row) => sum + row.points, 0)
   const aligned = structureRows.filter(row => row.points * structureScore > 0).length
   const opposed = structureRows.some(row => row.points * structureScore < 0)
-  const structureLabel = !structureReady ? 'Data struktur belum segar' : Math.abs(structureScore) < 20
-    ? 'Netral' : `${structureScore > 0 ? 'Bullish' : 'Bearish'}${Math.abs(structureScore) >= 45 && aligned >= 2 && !opposed ? ' kuat' : ' ringan'}`
+  const dir = structureReady ? confirmedBias.direction : 'NETRAL'
+  const currentScoreDirection = Math.abs(structureScore) < 20 ? 'NETRAL' : structureScore > 0 ? 'BULLISH' : 'BEARISH'
+  const strength = currentScoreDirection === dir && Math.abs(structureScore) >= 45 && aligned >= 2 && !opposed ? ' kuat' : ''
+  const structureLabel = !structureReady ? 'Data struktur belum segar' : dir === 'NETRAL'
+    ? confirmedBias.brokenDirection === 'NETRAL' ? 'Netral' : 'Struktur batal · tunggu arah baru'
+    : `${dir === 'BULLISH' ? 'Bullish' : 'Bearish'}${strength}`
 
   const latestM1 = live.m1.at(-1)
   const reactionBar = live.m1.filter(bar => bar.t <= now && now - bar.t < 60_000).at(-1)
@@ -1345,7 +1405,10 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     <div className="grid gap-3 lg:grid-cols-3">
       <Panel title="Arah struktur" icon={GitBranch}>
         <p className="text-xl font-bold text-white">{structureLabel}</p>
-        <p className="mt-1 text-xs text-white/60">Skor struktur {structureReady ? `${structureScore > 0 ? '+' : ''}${structureScore} / 80` : '—'} · candle tertutup</p>
+        <p className="mt-1 text-xs text-white/60">Skor struktur terbaru {structureReady ? `${structureScore > 0 ? '+' : ''}${structureScore} / 80` : '—'} · candle tertutup</p>
+        {structureReady && confirmedBias.boundary !== null && <p className="mt-1 text-xs text-white/60">
+          {dir === 'NETRAL' ? 'Level struktur yang ditembus' : 'Batas struktur M15'} · {f2(confirmedBias.boundary)}
+        </p>}
         <div className="mt-3 space-y-1.5 text-xs text-white/75">
           {structureRows.map(row => <div key={row.tf} className="flex justify-between gap-2">
             <span>{row.tf} · {row.fresh ? ({ Uptrend: 'Naik', Downtrend: 'Turun', Sideways: 'Menyamping' })[row.data.structure.label] : 'Data tertunda'}</span>
@@ -1416,7 +1479,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <div className="flex flex-col items-center">
         <div className="w-[210px] max-w-full"><Gauge score={sc.overall} /></div>
         <p className="text-lg font-black -mt-2 leading-none" style={{ color: meterZone(sc.overall).color }}>{meterZone(sc.overall).name}</p>
-        <p className="text-[10px] text-white/35 mt-1 tabular-nums">Skor {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · Confidence {sc.confidence}%</p>
+        <p className="text-[10px] text-white/35 mt-1 tabular-nums">Skor indikator {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · Confidence {sc.confidence}%</p>
       </div>
       <div className="mt-2.5 space-y-1.5 text-[11px]">
         <div className="flex justify-between"><span className="text-white/45">Pendorong utama</span><span className="font-semibold text-white/85">{strongestPillar}</span></div>
@@ -2190,8 +2253,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             <span className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-lg font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase tracking-wider mt-0.5">yakin</span></span>
           </div>
           <div>
-            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">Kesimpulan Saat Ini</p>
-            <p className="text-2xl font-black leading-none" style={{ color: heroClr }}>{dir === 'BULLISH' ? 'Bias Bullish' : dir === 'BEARISH' ? 'Bias Bearish' : 'Netral — Tunggu'}</p>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">Bias Struktur Terkonfirmasi</p>
+            <p className="text-2xl font-black leading-none" style={{ color: heroClr }}>{structureLabel}</p>
             <p className="text-[10px] text-white/45 mt-1.5 tabular-nums">Skor {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · {meterZone(sc.overall).name}</p>
           </div>
         </div>
