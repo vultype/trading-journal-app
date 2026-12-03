@@ -152,7 +152,12 @@ function useLiveXauFeed(includeM1 = false) {
     const eId = setInterval(() => { if (!hidden() && !complete()) missing() }, 10_000)
     const cId = setInterval(() => { if (complete() && !hidden()) TFS.forEach(pollCandles) }, 60_000)
     const hId = setInterval(() => { if (!hidden()) HTFS.forEach(pollCandles) }, 300_000)
-    const onVis = () => { if (!hidden()) pollQuote() }
+    const onVis = () => {
+      if (hidden()) return
+      pollQuote()
+      TFS.forEach(pollCandles)
+      if (includeM1) void pollCandles('M1')
+    }
     document.addEventListener('visibilitychange', onVis)
     return () => { stopped = true; clearInterval(m1Id); clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
   }, [includeM1])
@@ -1235,9 +1240,10 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const feed = live.data, up = feed.changePct >= 0
   // #5 kesegaran pilar: bursa AS tutup → ekuitas beku, kecilkan bobotnya
   const usOpen = usMarketOpen(now)
-  // #7 guard pasar tutup: candle M5 terbaru lebih tua dari ~15 menit = pasar tutup / data mati
+  // Quote dan candle harus sama-sama terkini sebelum analisa dipakai untuk setup.
   const quoteFresh = !!feed.quoteTime && feed.quoteTime <= now + 5_000 && now - feed.quoteTime < 45_000 && feed.marketState !== 'closed'
-  const marketStale = !quoteFresh || now - feed.lastCandleT > 10 * 60_000
+  const candleFresh = now >= feed.lastCandleT && now - feed.lastCandleT <= 10 * 60_000
+  const marketStale = !quoteFresh || !candleFresh
   const staleAgeMin = feed.lastCandleT ? Math.round((now - feed.lastCandleT) / 60_000) : 0
   // News Guard: rilis USD High-impact ±30 menit dari sekarang → tahan entry
   const highEvents = calEvents.filter(e => e.impact === 'High')
@@ -2966,7 +2972,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             {marketStale && (
               <div className="max-w-6xl mx-auto mb-4 flex items-center gap-2.5 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5">
                 <WifiOff size={16} className="text-amber-400 shrink-0" />
-                <p className="text-[11px] text-amber-200/90 leading-snug"><b>Pasar kemungkinan tutup.</b> Candle terakhir {staleAgeMin >= 60 ? `${Math.floor(staleAgeMin / 60)} jam` : `${staleAgeMin} menit`} lalu — analisa di bawah dihitung dari data terakhir (biasanya penutupan Jumat), belum tentu mencerminkan kondisi saat pasar buka lagi.</p>
+                <p className="text-[11px] text-amber-200/90 leading-snug"><b>{feed.marketState === 'closed' ? 'Pasar tutup.' : 'Data harga belum segar.'}</b> {candleFresh ? 'Quote belum diperbarui.' : `Candle M5 terakhir ${staleAgeMin >= 60 ? `${Math.floor(staleAgeMin / 60)} jam` : `${staleAgeMin} menit`} lalu.`} Analisa dan setup menunggu data terbaru. Terminal mencoba lagi otomatis.</p>
               </div>
             )}
             {/* Layout gaya jurnal: kolom terbatas, irama vertikal seragam, baris = 1 pertanyaan */}
