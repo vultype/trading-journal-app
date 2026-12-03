@@ -892,6 +892,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
         <div className="flex items-center gap-2 text-sm text-white/70" role="status">
           {live.status === 'error' ? <WifiOff className="size-4 text-red-400" /> : <Radio className="size-4 animate-pulse text-primary" />}
           <span>Menunggu candle XAU/USD M5, M15, dan H1 untuk mengaktifkan Analisa AI. Terminal mencoba lagi otomatis.</span>
+          <Link href="/terminal/mapping" className="rounded-md border border-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/10">Mapping</Link>
         </div>
         <TradingViewChart symbol="OANDA:XAUUSD" chartStyle="2" height={520} />
       </div>
@@ -2507,6 +2508,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
               <Link href="/hub" className="md:hidden text-white/50 hover:text-white shrink-0"><ArrowLeft size={18} /></Link>
               <div className="flex items-center gap-2 shrink-0"><span className="font-black tracking-tight">XAU/USD</span><span className={`hidden sm:inline text-[10px] font-bold uppercase tracking-wider rounded px-1.5 py-0.5 ${live.status === 'live' ? 'bg-emerald-500/15 text-emerald-400' : 'bg-amber-500/15 text-amber-400'}`}>{live.status === 'live' ? 'Data Real' : 'Menyegarkan…'}</span></div>
               <div className="flex items-baseline gap-2"><span className={`text-2xl font-black tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{f2(feed.price)}</span><span className={`text-xs font-bold tabular-nums ${up ? 'text-emerald-400' : 'text-red-400'}`}>{up ? '+' : ''}{feed.changePct.toFixed(2)}%</span></div>
+              <Link href="/terminal/mapping" className="rounded-md border border-white/15 px-2.5 py-1 text-xs font-semibold hover:bg-white/10">Mapping</Link>
               <div className="hidden md:flex items-center gap-4 text-[11px] text-white/50 tabular-nums"><span>H <b className="text-emerald-400/80">{f2(feed.dayHigh)}</b></span><span>L <b className="text-red-400/80">{f2(feed.dayLow)}</b></span></div>
               <div className="ml-auto flex items-center gap-3 shrink-0">
                 <span className="hidden md:flex items-center gap-1.5 text-[11px] font-semibold text-white/70">{activeTab && <activeTab.icon size={13} className="text-primary" />}{activeTab?.label}</span>
