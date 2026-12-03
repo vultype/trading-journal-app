@@ -5,17 +5,50 @@ import { Activity, ArrowLeft, Crosshair, Layers, TrendingUp } from 'lucide-react
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { useSubscription } from '@/hooks/useSubscription'
-import { computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
+import { atrLast, computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
 import { MappingChart } from './chart'
 import { mapZones, type Candle } from './zones'
 
 const price = (value: number) => value.toFixed(2)
 const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
+type ContextTF = 'M30' | 'H1'
+
+function summarize(candles: Candle[], duration: number) {
+  const closed = candles.filter(bar => bar.t + duration <= Date.now()).map(bar => ({ ...bar, v: 1 }))
+  if (closed.length < 35) return null
+  const last = closed[closed.length - 1]
+  const technical = computeTF([...closed, last])
+  const diSpread = technical.plusDI - technical.minusDI
+  const comparisons = [
+    technical.ema9.at(-1)! - technical.ema21.at(-1)!,
+    diSpread,
+    technical.rsi > 55 ? 1 : technical.rsi < 45 ? -1 : 0,
+    last.c - closed[closed.length - 15].c,
+  ]
+  const bullish = (comparisons.reduce((sum, value) => sum + (value > 0 ? 1 : value < 0 ? 0 : .5), 0) / comparisons.length) * 100
+  const regime = regimeOf({
+    bbSqueeze: technical.boll.squeeze, adx: technical.adx, adxTrend: technical.adxTrend,
+    trendUp: diSpread >= 0, er: efficiencyRatio(closed.map(bar => bar.c), 14),
+    diSpread: Math.abs(diSpread),
+  })
+  const baseline = atrLast(closed.slice(0, -14))
+  const ratio = baseline > 0 ? technical.atr / baseline : null
+  return {
+    bias: technical.bias.label,
+    trend: bullish >= 62.5 ? 'Naik' : bullish <= 37.5 ? 'Turun' : 'Datar',
+    regime: regime.phase === 'trending' ? 'Trending' : 'Ranging',
+    adx: technical.adx.toFixed(1),
+    bullish, bearish: 100 - bullish, atr: technical.atr,
+    volatility: ratio === null ? '—' : ratio >= 1.25 ? 'Tinggi' : ratio <= .8 ? 'Rendah' : 'Normal',
+  }
+}
+
 export default function MappingPage() {
   const { loading, userId } = useSubscription()
   const router = useRouter()
   const [candles, setCandles] = useState<Candle[]>([])
+  const [context, setContext] = useState<Partial<Record<ContextTF, Candle[]>>>({})
   const [error, setError] = useState(false)
   const [filter, setFilter] = useState<'all' | 'supply' | 'demand'>('all')
   const [selected, setSelected] = useState<string | null>(null)
@@ -27,9 +60,9 @@ export default function MappingPage() {
   useEffect(() => {
     if (!userId) return
     const controller = new AbortController()
-    async function refresh() {
+    async function refresh(tf: 'M5' | ContextTF) {
       try {
-        const response = await fetch('/api/terminal/candles?tf=M5', {
+        const response = await fetch(`/api/terminal/candles?tf=${tf}`, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
         })
         const data: unknown = await response.json()
@@ -43,37 +76,30 @@ export default function MappingPage() {
         const rows = [...byTime.values()].sort((a, b) => a.t - b.t).slice(-90)
         if (rows.length < 20) throw new Error('Candle belum cukup')
         if (!controller.signal.aborted) {
-          setCandles(rows)
-          setError(false)
+          if (tf === 'M5') { setCandles(rows); setError(false) }
+          else setContext(previous => ({ ...previous, [tf]: rows }))
         }
       } catch {
-        if (!controller.signal.aborted) setError(true)
+        if (!controller.signal.aborted) {
+          if (tf === 'M5') setError(true)
+          else setContext(previous => ({ ...previous, [tf]: [] }))
+        }
       }
     }
-    void refresh()
-    const interval = setInterval(() => { if (!document.hidden) void refresh() }, 6_000)
-    return () => { controller.abort(); clearInterval(interval) }
+    const refreshContext = () => { void refresh('M30'); void refresh('H1') }
+    void refresh('M5')
+    refreshContext()
+    const interval = setInterval(() => { if (!document.hidden) void refresh('M5') }, 6_000)
+    const contextInterval = setInterval(() => { if (!document.hidden) refreshContext() }, 60_000)
+    return () => { controller.abort(); clearInterval(interval); clearInterval(contextInterval) }
   }, [userId])
 
   const zones = useMemo(() => mapZones(candles), [candles])
-  const market = useMemo(() => {
-    const closed = candles.filter(bar => bar.t + 300_000 <= Date.now())
-    if (closed.length < 35) return null
-    // computeTF mengabaikan elemen terakhir. Gandakan bar tertutup terakhir sebagai placeholder.
-    const technical = computeTF([...closed, closed[closed.length - 1]].map(bar => ({ ...bar, v: 1 })))
-    const diSpread = technical.plusDI - technical.minusDI
-    const regime = regimeOf({
-      bbSqueeze: technical.boll.squeeze, adx: technical.adx, adxTrend: technical.adxTrend,
-      trendUp: diSpread >= 0, er: efficiencyRatio(closed.map(bar => bar.c), 14),
-      diSpread: Math.abs(diSpread),
-    })
-    return {
-      bias: technical.bias.label,
-      trend: Math.abs(diSpread) < 3 ? 'Datar' : diSpread > 0 ? 'Naik' : 'Turun',
-      regime: regime.phase === 'trending' ? 'Trending' : 'Ranging',
-      adx: technical.adx.toFixed(1),
-    }
-  }, [candles])
+  const market = useMemo(() => summarize(candles, 300_000), [candles])
+  const higher = useMemo(() => [
+    { tf: 'M30', value: summarize(context.M30 ?? [], 1_800_000) },
+    { tf: 'H1', value: summarize(context.H1 ?? [], 3_600_000) },
+  ], [context])
   if (loading || !userId) return <div className="p-6">Memeriksa sesi…</div>
   const last = candles.at(-1)
 
@@ -112,6 +138,23 @@ export default function MappingPage() {
                 </div>
               ))}
             </div>
+            <section className="space-y-2" aria-label="Tren lintas timeframe">
+              <div className="grid gap-2 sm:grid-cols-3">
+                {[{ tf: 'M5', value: market }, ...higher].map(({ tf, value }) => (
+                  <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
+                    <div className="flex items-center justify-between text-sm font-semibold"><span>{tf}</span><span>{value?.trend ?? 'Data belum tersedia'}</span></div>
+                    {value && <>
+                      <div className="mt-2 flex justify-between text-xs tabular-nums">
+                        <span className="text-emerald-400">Bullish {value.bullish}%</span><span className="text-red-400">Bearish {value.bearish}%</span>
+                      </div>
+                      <div aria-hidden="true" className="my-2 h-1.5 overflow-hidden rounded-full bg-red-400/70"><div className="h-full bg-emerald-400" style={{ width: `${value.bullish}%` }} /></div>
+                      <div className="flex justify-between gap-2 text-xs text-white/60"><span>Volatilitas {value.volatility}</span><span className="tabular-nums">ATR {price(value.atr)}</span></div>
+                    </>}
+                  </div>
+                ))}
+              </div>
+              <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 14 dengan ATR 14 dari 14 candle sebelumnya.</p>
+            </section>
             <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
               <MappingChart candles={candles} zones={visible} selectedIndex={selectedZone?.index} selectedKind={selectedZone?.kind} />
               <aside className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">

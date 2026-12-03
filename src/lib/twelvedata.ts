@@ -26,8 +26,8 @@ export async function fetchQuote(): Promise<TDQuote> {
   }
 }
 
-export type TF = 'M1' | 'M5' | 'M15' | 'H1' | 'H4' | 'D1'
-const TD_INTERVAL: Record<TF, string> = { M1: '1min', M5: '5min', M15: '15min', H1: '1h', H4: '4h', D1: '1day' }
+export type TF = 'M1' | 'M5' | 'M15' | 'M30' | 'H1' | 'H4' | 'D1'
+const TD_INTERVAL: Record<TF, string> = { M1: '1min', M5: '5min', M15: '15min', M30: '30min', H1: '1h', H4: '4h', D1: '1day' }
 
 export type Pivots = { P: number; R1: number; R2: number; S1: number; S2: number }
 
