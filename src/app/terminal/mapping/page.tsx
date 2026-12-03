@@ -4,6 +4,7 @@ import Link from 'next/link'
 import { Activity, ArrowLeft, Crosshair, Layers, TrendingUp } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
+import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
 import { atrLast, computeTF, efficiencyRatio, regimeOf } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
@@ -46,12 +47,28 @@ function summarize(candles: Candle[], duration: number) {
 }
 
 export default function MappingPage() {
-  const { loading, userId } = useSubscription()
+  const { loading, userId, isAdmin } = useSubscription()
   const router = useRouter()
   const [candles, setCandles] = useState<Candle[]>([])
   const [context, setContext] = useState<Partial<Record<ContextTF, Candle[]>>>({})
   const [error, setError] = useState(false)
   const [filter, setFilter] = useState<'all' | 'supply' | 'demand'>('all')
+  const [telegramTest, setTelegramTest] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+  async function sendTelegramTest() {
+    setTelegramTest('sending')
+    try {
+      const { data } = await createClient().auth.getSession()
+      if (!data.session) throw new Error('Sesi tidak tersedia')
+      const response = await fetch('/api/admin/mapping-telegram-test', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${data.session.access_token}` },
+      })
+      if (!response.ok) throw new Error('Gagal kirim')
+      setTelegramTest('sent')
+    } catch {
+      setTelegramTest('failed')
+    }
+  }
   const [selected, setSelected] = useState<string | null>(null)
 
   useEffect(() => {
@@ -129,6 +146,15 @@ export default function MappingPage() {
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Koneksi feed terputus. Chart menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
         <MappingOverallBias />
+        {isAdmin && (
+          <div className="flex flex-wrap items-center gap-3 text-xs">
+            <button type="button" disabled={telegramTest === 'sending'} onClick={sendTelegramTest}
+              className="rounded-lg border border-white/10 px-3 py-2 font-semibold text-white/80 hover:bg-white/10 disabled:opacity-50">
+              {telegramTest === 'sending' ? 'Mengirim…' : 'Tes Telegram'}
+            </button>
+            <span role="status">{telegramTest === 'sent' ? 'Pesan demo dikirim.' : telegramTest === 'failed' ? 'Pesan demo gagal dikirim.' : ''}</span>
+          </div>
+        )}
         {last && (
           <>
             <div className="grid grid-cols-3 gap-2 sm:gap-3">
