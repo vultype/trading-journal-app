@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
-import { fetchCandles, fetchQuote } from '@/lib/twelvedata'
+import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
+import { mapZones } from '@/app/terminal/mapping/zones'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, adxLabel, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
 import { sendTelegram, telegramConfigured } from '@/lib/telegram'
@@ -96,7 +97,9 @@ export async function GET(req: Request) {
   const secret = process.env.CRON_SECRET
   if (!secret) return NextResponse.json({ error: 'CRON_SECRET belum diset' }, { status: 503 })
   if (provided !== secret) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
-  if (!telegramConfigured()) return NextResponse.json({ error: 'Telegram belum dikonfigurasi (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)' }, { status: 503 })
+  const mappingChat = process.env.MAPPING_TELEGRAM_CHAT_ID
+  const mappingEnabled = !!(mappingChat && process.env.TELEGRAM_BOT_TOKEN)
+  if (!telegramConfigured() && !mappingEnabled) return NextResponse.json({ error: 'Telegram belum dikonfigurasi (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)' }, { status: 503 })
   if (!alertStateConfigured()) return NextResponse.json({ error: 'State store belum dikonfigurasi (SUPABASE_SERVICE_ROLE_KEY)' }, { status: 503 })
 
   try {
@@ -107,7 +110,7 @@ export async function GET(req: Request) {
       fetchMacro().catch((): MacroPoint[] => []),
       fetchCross(),
     ])
-    if (!m5.length || !m15.length || !h1.length) throw new Error('candle kosong dari Twelve Data')
+    if (!m5.length || !m15.length || !h1.length) throw new Error('candle XAU/USD kosong')
 
     // 2) Hitung sinyal — sama persis dengan dashboard (volume placeholder = 1, seperti UI)
     const toCandles = (arr: { o: number; h: number; l: number; c: number; t: number }[]) => arr.map(c => ({ ...c, v: 1 }))
@@ -155,23 +158,52 @@ export async function GET(req: Request) {
     const prev: AlertState = (await getAlertState()) ?? {}
     const sent: string[] = []
 
+    let mappingVisits = prev.mappingVisits ?? []
+    if (mappingEnabled && quote) {
+      const bars = m5.slice(-90)
+      const kind = sc.label === 'BULLISH' && tf.M5.bias.label === 'BULLISH' && tf.M5.plusDI > tf.M5.minusDI ? 'demand'
+        : sc.label === 'BEARISH' && tf.M5.bias.label === 'BEARISH' && tf.M5.minusDI > tf.M5.plusDI ? 'supply' : null
+      const threshold = Math.max(0.5, tf.M5.atr * 0.25)
+      const nearby = mapZones(bars, now).flatMap(zone => {
+        const bar = bars[zone.index]
+        if (!bar || zone.kind !== kind) return []
+        if (kind === 'demand' ? price < zone.low : price > zone.high) return []
+        const distance = Math.max(zone.low - price, price - zone.high, 0)
+        return distance <= threshold * 1.5 ? [{ zone, distance, id: `${zone.kind}:${bar.t}` }] : []
+      }).sort((a, b) => a.distance - b.distance)
+      mappingVisits = mappingVisits.filter(id => nearby.some(item => item.id === id))
+      const candidate = nearby.find(item => item.distance <= threshold && !mappingVisits.includes(item.id))
+      if (candidate) {
+        const { zone, distance, id } = candidate
+        const result = await sendTelegram([
+          '<b>Datalitiq Mapping · XAU/USD M5</b>',
+          distance === 0 ? 'Harga di dalam zona' : 'Harga mendekati zona',
+          `Bias ${sc.label} · ${zone.kind === 'demand' ? 'Demand' : 'Supply'} ${zone.low.toFixed(2)}–${zone.high.toFixed(2)}`,
+          `Harga ${price.toFixed(2)} · Jarak ${distance.toFixed(2)} poin`,
+          'Status: Pantau. Tunggu pemicu M1.',
+          '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
+        ].join('\n'), mappingChat)
+        if (result.ok) { mappingVisits.push(id); sent.push('mapping') }
+      }
+    }
+
     // Run pertama (belum ada state): kirim konfirmasi aktif + seed, jangan blast sinyal lama
     if (!prev.seededAt) {
-      await sendTelegram([
+      if (telegramConfigured()) await sendTelegram([
         `✅ <b>Notifikasi Datalitiq aktif</b>`,
         ``,
         `Mulai sekarang kamu akan dapat notif saat XAU/USD masuk <b>Trending</b> & saat setup <b>layak masuk</b> (high conviction).`,
         ``,
         `Kondisi saat ini: <b>${regime.label}</b> · Confidence ${sc.confidence}% · Harga $${price.toFixed(2)}`,
       ].join('\n'))
-      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now })
-      return NextResponse.json({ ok: true, seeded: true, regime: regime.label, confidence: sc.confidence })
+      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now, mappingVisits })
+      return NextResponse.json({ ok: true, seeded: true, sent, regime: regime.label, confidence: sc.confidence })
     }
 
-    const next: AlertState = { ...prev, lastRegime: regime.label }
+    const next: AlertState = { ...prev, lastRegime: regime.label, mappingVisits }
 
     // 4a) Notif TRENDING — rising edge + cooldown
-    if (trending && !prev.trendingActive && (now - (prev.lastTrendingAt ?? 0) > TRENDING_COOLDOWN)) {
+    if (telegramConfigured() && trending && !prev.trendingActive && (now - (prev.lastTrendingAt ?? 0) > TRENDING_COOLDOWN)) {
       // Zona pullback = HARGA konkret (EMA21 & rata-rata sesi M15), bukan nama indikator
       const e21 = tf.M15.ema21[tf.M15.ema21.length - 1]
       const zLo = Math.min(e21, tf.M15.vwap), zHi = Math.max(e21, tf.M15.vwap)
@@ -184,7 +216,7 @@ export async function GET(req: Request) {
     // 4b) Notif LAYAK MASUK — rising edge / arah berganti + cooldown per arah
     const layakEdge = layak && (!prev.layakActive || prev.lastLayakDir !== layakDir)
     const layakCooldownOk = prev.lastLayakDir === layakDir ? (now - (prev.lastLayakAt ?? 0) > LAYAK_COOLDOWN) : true
-    if (layakEdge && layakCooldownOk && layakDir) {
+    if (telegramConfigured() && layakEdge && layakCooldownOk && layakDir) {
       const r = await sendTelegram(fmtLayak({ price, conf: sc.confidence, dir: layakDir, adx, tf: tfWord }))
       if (r.ok) { sent.push('layak'); next.lastLayakAt = now; next.lastLayakDir = layakDir }
     }
