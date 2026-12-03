@@ -4,11 +4,12 @@ export type SetupZone = { kind: 'demand' | 'supply'; low: number; high: number; 
 type Touch = { zone: SetupZone; touchedAt: number }
 type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string }
 type Position = EntryPlan & { entry: number; enteredAt: number }
+export type CompletedMappingSetup = { status: 'target' | 'stopped'; endedAt: number; exit: number } & Position
 export type MappingSetup =
   | ({ status: 'touched' } & Touch)
   | ({ status: 'confirmed' } & EntryPlan)
   | ({ status: 'running' } & Position)
-  | ({ status: 'target' | 'stopped'; endedAt: number } & Position)
+  | CompletedMappingSetup
 
 const minute = 60_000
 
@@ -23,8 +24,8 @@ export function advanceMappingSetup(
   if (previous?.status === 'running') {
     if (quoteAt <= previous.enteredAt) return previous
     const buy = previous.zone.kind === 'demand'
-    if (buy ? quote >= previous.target : quote <= previous.target) return { ...previous, status: 'target', endedAt: quoteAt }
-    if (buy ? quote <= previous.stop : quote >= previous.stop) return { ...previous, status: 'stopped', endedAt: quoteAt }
+    if (buy ? quote >= previous.target : quote <= previous.target) return { ...previous, status: 'target', endedAt: quoteAt, exit: quote }
+    if (buy ? quote <= previous.stop : quote >= previous.stop) return { ...previous, status: 'stopped', endedAt: quoteAt, exit: quote }
     return previous
   }
 

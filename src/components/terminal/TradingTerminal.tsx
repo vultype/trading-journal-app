@@ -23,6 +23,7 @@ import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones } from '@/app/terminal/mapping/zones'
+import { MappingSetupLog } from '@/app/terminal/mapping/setup-log'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
@@ -973,7 +974,8 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ onFocusZone }: {
+export function MappingOverallBias({ userId, onFocusZone }: {
+  userId: string
   onFocusZone: (kind: 'supply' | 'demand', candleTime: number) => void
 }) {
   const now = useClock()
@@ -1094,6 +1096,7 @@ export function MappingOverallBias({ onFocusZone }: {
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
       {result && <p className="mt-3 text-xs text-white/65">Struktur terkonfirmasi · {quoteFresh ? bias.direction : 'Menunggu data segar'}</p>}
       </section>
+      <MappingSetupLog key={userId} userId={userId} completed={finished ? tracking : null} />
     </div>
   )
 }
