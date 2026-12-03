@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server'
-import { fetchDailyPivots } from '@/lib/twelvedata'
+import { fetchDailyPivots } from '@/lib/terminal-market-data'
 
 // Pivot harian berubah sekali sehari → cache 1 jam.
 let cache: { data: Awaited<ReturnType<typeof fetchDailyPivots>>; at: number } | null = null

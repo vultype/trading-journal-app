@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server'
-import { fetchCandles, type TF } from '@/lib/twelvedata'
+import { fetchCandles } from '@/lib/terminal-market-data'
+import type { TF } from '@/lib/twelvedata'
 
-const VALID: TF[] = ['M5', 'M15', 'H1', 'H4', 'D1']
+const VALID: TF[] = ['M1', 'M5', 'M15', 'H1', 'H4', 'D1']
 // Simbol yang boleh diminta lewat query ?symbol= — whitelist supaya endpoint tak
 // disalahgunakan untuk fetch simbol sembarang. XAU/USD = chart harga utama;
 // UUP/IEF = proxy candle DXY & yield 10Y untuk pilar Makro per-timeframe.
