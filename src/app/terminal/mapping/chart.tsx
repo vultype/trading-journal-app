@@ -7,13 +7,13 @@ import { type Candle, type mapZones } from './zones'
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-export function MappingChart({ candles, zones }: { candles: Candle[]; zones: ReturnType<typeof mapZones> }) {
+export function MappingChart({ candles, zones, selectedIndex, selectedKind }: { candles: Candle[]; zones: ReturnType<typeof mapZones>; selectedIndex?: number; selectedKind?: 'supply' | 'demand' }) {
   const host = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
   const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
   const plotted = useRef<CandlestickData[]>([])
-  const zoneRef = useRef<{ time: UTCTimestamp; high: number; low: number; supply: boolean }[]>([])
+  const zoneRef = useRef<{ time: UTCTimestamp; high: number; low: number; supply: boolean; selected: boolean }[]>([])
 
   useEffect(() => {
     const el = host.current
@@ -44,7 +44,7 @@ export function MappingChart({ candles, zones }: { candles: Candle[]; zones: Ret
         const x = chart.timeScale().timeToCoordinate(zone.time)
         const top = series.priceToCoordinate(zone.high)
         const bottom = series.priceToCoordinate(zone.low)
-        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, supply: zone.supply }]
+        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, supply: zone.supply, selected: zone.selected }]
       })
       const geometry = JSON.stringify([width, height, ratio, rects])
       if (lastGeometry !== geometry && width > 0 && height > 0) {
@@ -54,10 +54,11 @@ export function MappingChart({ candles, zones }: { candles: Candle[]; zones: Ret
         canvas.style.width = width + 'px'
         canvas.style.height = height + 'px'
         ctx.scale(ratio, ratio)
-        for (const { x, top, bottom, supply } of rects) {
+        for (const { x, top, bottom, supply, selected } of rects) {
           if (x >= width) continue
           const left = Math.max(0, x)
-          ctx.fillStyle = supply ? '#f8717130' : '#34d39930'
+          ctx.fillStyle = supply ? (selected ? '#f8717155' : '#f8717130') : (selected ? '#34d39955' : '#34d39930')
+          ctx.lineWidth = selected ? 2 : 1
           ctx.strokeStyle = supply ? '#f87171a0' : '#34d399a0'
           ctx.fillRect(left, top, width - left, bottom - top)
           ctx.strokeRect(left, top, width - left, bottom - top)
@@ -80,7 +81,7 @@ export function MappingChart({ candles, zones }: { candles: Candle[]; zones: Ret
     if (!series) return
     zoneRef.current = zones.flatMap(zone => {
       const start = candles[zone.index]
-      return start ? [{ time: seconds(start.t), high: zone.high, low: zone.low, supply: zone.kind === 'supply' }] : []
+      return start ? [{ time: seconds(start.t), high: zone.high, low: zone.low, supply: zone.kind === 'supply', selected: zone.index === selectedIndex && zone.kind === selectedKind }] : []
     })
     const rows = candles.map(bar => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c }))
     const previous = plotted.current
@@ -96,7 +97,7 @@ export function MappingChart({ candles, zones }: { candles: Candle[]; zones: Ret
       scale?.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift })
     }
     plotted.current = rows
-  }, [candles, zones])
+  }, [candles, zones, selectedIndex, selectedKind])
 
   return (
     <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0b1110]">
