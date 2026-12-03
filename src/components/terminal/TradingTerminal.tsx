@@ -887,9 +887,29 @@ function terminalBias(tf: Record<TF, TFData>, macro: ReturnType<typeof useMacro>
   return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), usMarketOpen(now) ? cross.uup?.changePct ?? null : null)
 }
 
+function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, news: boolean, phase?: RegimePhase) {
+  const m15 = feed.tf.M15
+  const trendSide = (data: TFData) => ({ adx: data.adx, trendUp: data.plusDI >= data.minusDI })
+  const regime = phase ?? regimeOf({
+    bbSqueeze: m15.boll.squeeze, adx: m15.adx, adxTrend: m15.adxTrend, trendUp: m15.plusDI >= m15.minusDI,
+    er: efficiencyRatio(m15.candles.map(bar => bar.c), 14),
+    diSpread: Math.abs(m15.plusDI - m15.minusDI),
+    m5: trendSide(feed.tf.M5), h1: trendSide(feed.tf.H1),
+  }).phase
+  const fresh = !!feed.quoteTime && feed.quoteTime <= now + 5_000 && now - feed.quoteTime < 45_000 &&
+    feed.marketState !== 'closed' && (['M5', 'M15'] as const).every(timeframe => {
+      const latest = feed.tf[timeframe].candles.at(-1)
+      return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t <= 2 * BAR_MS[timeframe] + 60_000
+    })
+  return scalpSetup({
+    m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: m15.bias.label, regime,
+    blocked: news ? 'News Guard aktif' : !fresh ? 'Feed belum segar' : undefined,
+  })
+}
+
 export function MappingOverallBias() {
   const now = useClock()
-  const live = useLiveXauFeed()
+  const live = useLiveXauFeed(true)
   const cross = useCrossAsset()
   const { map: macro } = useMacro()
   const calendar = useCalendar()
@@ -897,7 +917,9 @@ export function MappingOverallBias() {
     if (!live.data) return null
     return terminalBias(live.data.tf, macro, cross, now)
   }, [live.data, macro, cross, now])
-  const stale = live.data && now - live.data.lastCandleT > 15 * 60_000
+  const stale = live.data && (!live.data.quoteTime || now - live.data.quoteTime >= 45_000 || live.data.marketState === 'closed')
+  const setup = live.data ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, calendar.some(event =>
+    event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)) : null
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
 
   return (
@@ -919,6 +941,7 @@ export function MappingOverallBias() {
           </dl>
         </>
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
+      {setup && <p className="mt-3 text-sm text-white/70"><b>{setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'}</b> · {setup.reason}</p>}
       {stale && <p className="mt-2 text-xs text-amber-300">Feed M5 belum diperbarui. Bias memakai data terakhir.</p>}
       {guard && <p className="mt-2 text-xs font-semibold text-amber-300">News Guard · {guard.title}</p>}
     </section>
@@ -1275,15 +1298,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   if (macro?.dollar && macro?.us10y) { const dUp = macro.dollar.value > macro.dollar.prior, yUp = macro.us10y.value > macro.us10y.prior; kLines.push(`Makro: dolar ${dUp ? 'menguat' : 'melemah'}, yield 10Y ${yUp ? 'naik' : 'turun'} → ${(!dUp && !yUp) ? 'mendukung emas' : (dUp && yUp) ? 'menekan emas' : 'campur'}.`) }
   if (cot) kLines.push(`COT: institusi ${cot.funds.net >= 0 ? 'net long' : 'net short'}, retail ${cot.retail.net >= 0 ? 'net long' : 'net short'}${cot.funds.net * cot.retail.net < 0 ? ' — berlawanan' : ''}.`)
   if (ai.data) kLines.push(`Analisa AI: ${ai.data.verdict} — ${ai.data.headline}`); else kLines.push('Jalankan "Analisa AI" untuk pandangan menyeluruh.')
-  const contextFresh = (['M5', 'M15'] as const).every(timeframe => {
-    const latest = feed.tf[timeframe].candles.at(-1)
-    return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t - BAR_MS[timeframe] <= BAR_MS[timeframe] + 60_000
-  })
-  const setup = scalpSetup({
-    m5: live.mappingCandles, m1: live.m1, price: feed.price, now, atr: feed.tf.M5.atr,
-    direction: feed.tf.M15.bias.label, regime: regime.phase,
-    blocked: guardEvent ? 'News Guard aktif' : marketStale || !contextFresh ? 'Feed belum segar' : undefined,
-  })
+  const setup = setupFromFeed(feed, live.mappingCandles, live.m1, now, !!guardEvent, regime.phase)
   const zoneInvalidationDistance = setup.zone
     ? Math.abs(feed.price - (setup.side === 'demand' ? setup.zone.low : setup.zone.high))
     : 0
