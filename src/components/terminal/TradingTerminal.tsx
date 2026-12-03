@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
+import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
 import { aiFetch } from '@/lib/ai-fetch'
 import { useCredits } from '@/hooks/useCredits'
@@ -844,6 +845,28 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const isPro = plan === 'pro'
   const now = useClock()
   const live = useLiveXauFeed()
+  const [zoneTf, setZoneTf] = useState<'all' | 'M3' | TF>('all')
+  const [m3Candles, setM3Candles] = useState<Candle[] | null>(null)
+
+  useEffect(() => {
+    if (zoneTf !== 'M3') return
+    const controller = new AbortController()
+    async function refresh() {
+      try {
+        const response = await fetch('/api/terminal/candles?tf=M1', {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12_000)]),
+        })
+        const rows: unknown = await response.json()
+        if (!response.ok || !Array.isArray(rows)) throw new Error('Candle M1 belum tersedia')
+        if (!controller.signal.aborted) setM3Candles(aggregateM3(rows).map(bar => ({ ...bar, v: 1 })))
+      } catch {
+        if (!controller.signal.aborted) setM3Candles([])
+      }
+    }
+    void refresh()
+    const timer = setInterval(() => { if (!document.hidden) void refresh() }, 60_000)
+    return () => { controller.abort(); clearInterval(timer) }
+  }, [zoneTf])
   const cross = useCrossAsset()
   const { map: macro, updatedAt: macroAt } = useMacro()
   const macroTech = useMacroCandleFeed()
@@ -970,9 +993,12 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // trader apa pun tentang CARA MEMAKAINYA. Yang perlu langsung terbaca adalah
   // bahwa level ini kelas berat — tetap sama sepanjang hari dan dilihat semua
   // pelaku pasar — berbeda dari swing M5/M15 yang lokal dan cepat basi.
-  type ZoneSrc = 'M5' | 'M15' | 'H1' | 'major'
+  type ZoneSrc = 'M3' | TF | 'major'
   type Zone = { kind: 'res' | 'sup'; label: string; src: ZoneSrc; mid: number; low: number; high: number; dist: number; inside: boolean }
   const zoneW = clamp((feed.tf.M5.atr || 2) * 0.5, 1, 5)  // setengah lebar band (skala volatilitas M5)
+  const selectedSwings = zoneTf === 'all' ? null : swingLevels(
+    zoneTf === 'M3' ? m3Candles ?? [] : feed.tf[zoneTf].candles,
+  )
   const swM5 = swingLevels(feed.tf.M5.candles), swM15 = swingLevels(feed.tf.M15.candles)
   const swH1 = swingLevels(feed.tf.H1.candles)
   type LvCand = { price: number; src: ZoneSrc }
@@ -996,7 +1022,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // Urutannya: major (dilihat semua pelaku pasar) > H1 > M15 > M5. Tanpa ini,
   // zona H1 yang bertepatan dengan swing M5 akan tampil sebagai "M5" dan
   // terlihat jauh lebih lemah dari kenyataannya.
-  const SRC_RANK: Record<ZoneSrc, number> = { major: 3, H1: 2, M15: 1, M5: 0 }
+  const SRC_RANK: Record<ZoneSrc, number> = { major: 3, H1: 2, M15: 1, M5: 0, M3: 0 }
 
   // gabung level yang berdekatan (dalam ~1 lebar band), ambil 3 terdekat ke harga
   const mergeNear = (cands: LvCand[], dir: 'up' | 'down') => {
@@ -1015,8 +1041,10 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     inside: feed.price >= c.price - zoneW && feed.price <= c.price + zoneW,
     label: (kind === 'res' ? 'Resistance' : 'Support') + (idx === 0 ? ' terdekat' : idx === 1 ? ' kedua' : ' ketiga'),
   })
-  const resZones = mergeNear(resCand, 'up').map((c, i) => mkZone(c, 'res', i))
-  const supZones = mergeNear(supCand, 'down').map((c, i) => mkZone(c, 'sup', i))
+  const filteredRes = zoneTf !== 'all' && selectedSwings ? selectedSwings.highs.filter(p => p > feed.price + 0.2).map(price => ({ price, src: zoneTf })) : resCand
+  const filteredSup = zoneTf !== 'all' && selectedSwings ? selectedSwings.lows.filter(p => p < feed.price - 0.2).map(price => ({ price, src: zoneTf })) : supCand
+  const resZones = mergeNear(filteredRes, 'up').map((c, i) => mkZone(c, 'res', i))
+  const supZones = mergeNear(filteredSup, 'down').map((c, i) => mkZone(c, 'sup', i))
   const allZones = [...resZones, ...supZones]
   const nearest = allZones.length ? allZones.reduce((a, b) => Math.abs(a.dist) < Math.abs(b.dist) ? a : b) : null
 
@@ -1676,6 +1704,15 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   )
   const ZonaPanel = (
     <Panel title="Zona Support & Resistance (Scalping)" icon={Layers} info="Zona S/R TERDEKAT dari harga, tiga tingkat kekuatan. ABU-ABU (M5/M15) = swing intraday, level lokal yang cepat basi begitu ditembus. BIRU (H1) = struktur yang bertahan berjam-jam, lebih sering dihormati. AMBER (MAJOR) = level harian dari OHLC kemarin, tetap sama sepanjang hari dan dilihat hampir semua pelaku pasar — reaksi di sana paling tajam dan tembusnya paling bermakna. Saat beberapa timeframe menandai harga yang sama, yang ditampilkan adalah yang TERKUAT. Lebar band ikut volatilitas (ATR M5). Latar amber = harga sedang di dalam zona.">
+      <div className="mb-3 flex flex-wrap gap-1.5" role="group" aria-label="Timeframe support dan resistance">
+        {(['all', 'M3', 'M5', 'M15', 'H1'] as const).map(tf => (
+          <button key={tf} type="button" aria-pressed={zoneTf === tf}
+            onClick={() => { if (tf === 'M3' && zoneTf !== 'M3') setM3Candles(null); setZoneTf(tf) }}
+            className={`rounded px-2.5 py-1 text-xs font-semibold ${zoneTf === tf ? 'bg-primary text-primary-foreground' : 'bg-white/5 text-white/60 hover:bg-white/10'}`}>
+            {tf === 'all' ? 'Gabungan' : tf}
+          </button>
+        ))}
+      </div>
       {allZones.length ? (
         <div className="space-y-2">
           <div className="space-y-1.5">{resZones.slice().reverse().map((z, i) => <ZonaRow key={`r${i}`} z={z} />)}</div>
@@ -1683,7 +1720,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           <div className="space-y-1.5">{supZones.map((z, i) => <ZonaRow key={`s${i}`} z={z} />)}</div>
           {nearest && <p className="text-[9px] text-white/40 mt-1 pt-2 border-t border-white/5">Zona terdekat: <b className={nearest.kind === 'res' ? 'text-red-400' : 'text-emerald-400'}>{nearest.label}</b> {nearest.inside ? '— harga sedang di dalamnya (rawan pantul/tembus).' : `${Math.abs(nearest.dist).toFixed(1)} poin ${nearest.dist >= 0 ? 'di atas' : 'di bawah'}.`} Scalping: cari pantulan di support / rejeksi di resistance.</p>}
         </div>
-      ) : <div className="flex items-center justify-center py-6 text-white/30 text-[11px] gap-2"><Loader2 size={14} className="animate-spin" /> memuat zona…</div>}
+      ) : <div className="flex items-center justify-center py-6 text-white/30 text-[11px] gap-2">{zoneTf === 'M3' && m3Candles === null ? 'Memuat candle M3…' : zoneTf === 'M3' && !m3Candles?.length ? 'Candle M3 belum tersedia.' : 'Belum ada zona swing pada timeframe ini.'}</div>}
     </Panel>
   )
   // Bias dari timeframe besar (H4 & Daily) — filter arah untuk scalping
