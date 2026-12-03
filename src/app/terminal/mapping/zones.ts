@@ -45,5 +45,5 @@ export function mapZones(candles: Candle[], now = Date.now()): Zone[] {
     }
     if (result.length === 4) break
   }
-  return result
+  return result.map(zone => ({ ...zone, low: Number(zone.low.toFixed(2)), high: Number(zone.high.toFixed(2)) }))
 }
