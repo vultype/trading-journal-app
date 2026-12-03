@@ -16,14 +16,14 @@ const minute = 60_000
 function planTarget(zone: SetupZone, quote: number, zones: SetupZone[], fallbackLevels: { highs: number[]; lows: number[] }) {
   const buy = zone.kind === 'demand'
   const beyondEntry = (level: number) => buy ? level > quote : level < quote
-  const oppositeZones = zones.filter(zone => zone.kind !== zone.kind)
-    .map(zone => buy ? zone.low : zone.high).filter(beyondEntry)
+  const opposite = zones.filter(candidate => candidate.kind !== zone.kind)
+    .map(candidate => ({ level: buy ? candidate.low : candidate.high, label: candidate.label ?? (buy ? 'Supply' : 'Demand') }))
+    .filter(candidate => beyondEntry(candidate.level))
+    .sort((a,b) => Math.abs(a.level - quote) - Math.abs(b.level - quote))[0]
+  if (opposite) return { plannedTarget: opposite.level, plannedSource: opposite.label }
   const swings = (buy ? fallbackLevels.highs : fallbackLevels.lows).filter(beyondEntry)
-  const targets = oppositeZones.length ? oppositeZones : swings
-
-  if (!targets.length) return {}
-  return { plannedTarget: buy ? Math.min(...targets) : Math.max(...targets),
-    plannedSource: oppositeZones.length ? zones.find(zone => zone.kind !== (buy ? 'demand' : 'supply') && (buy ? zone.low === Math.min(...targets) : zone.high === Math.max(...targets)))?.label ?? (buy ? 'Supply' : 'Demand') : buy ? 'Resistance M15' : 'Support M15' }
+  if (!swings.length) return {}
+  return { plannedTarget: buy ? Math.min(...swings) : Math.max(...swings), plannedSource: buy ? 'Resistance M15' : 'Support M15' }
 }
 
 export function advanceMappingSetup(

@@ -964,7 +964,7 @@ function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, n
   const m15 = feed.tf.M15
   const regime = phase ?? structureContext(feed, direction ?? m15.bias.label).regime.phase
   const fresh = !!feed.quoteTime && feed.quoteTime <= now + 5_000 && now - feed.quoteTime < 45_000 &&
-    feed.marketState !== 'closed' && (['M5', 'M15'] as const).every(timeframe => {
+    feed.marketState !== 'closed' && (['M5', 'M15', 'H1'] as const).every(timeframe => {
       const latest = feed.tf[timeframe].candles.at(-1)
       return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t <= 2 * BAR_MS[timeframe] + 60_000
     })
@@ -999,6 +999,8 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
     if (!live.data) return null
     return terminalBias(live.data.tf, macro, cross, now)
   }, [live.data, macro, cross, now])
+  const [setupAudio, setSetupAudio] = useState(false)
+  const previousStage = useRef<string | null>(null)
   const [inspectedStep, setInspectedStep] = useState<number | null>(null)
   const [tracking, setTracking] = useState<MappingSetup | null>(null)
   const closedM5 = live.data?.tf.M5.candles
@@ -1041,6 +1043,17 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
   const gap = zone && quotePrice !== undefined ? Math.max(zone.low - quotePrice, quotePrice - zone.high, 0) : null
   const title = tracking?.status === 'target' ? 'TP tercapai' : tracking?.status === 'stopped' ? 'Setup batal' :
     position ? 'Posisi jalan' : !quoteFresh ? 'Menunggu data' : guard && stage < 1 ? 'Ditahan' : stage < 0 ? 'Tenang' : mappingSteps[stage].label
+  const audibleStage = tracking?.status ?? (candidate ? 'watch' : 'idle')
+  useEffect(() => {
+    if (!quoteFresh) return
+    const prior = previousStage.current
+    previousStage.current = audibleStage
+    if (!setupAudio || prior === null || prior === audibleStage) return
+    const tone = audibleStage === 'touched' ? 'momentum' : audibleStage === 'confirmed' || audibleStage === 'target' || audibleStage === 'stopped' ? 'signal' : 'regime'
+    const direction = audibleStage === 'stopped' ? 'down' : audibleStage === 'target' ? 'up' :
+      tracking?.zone.kind === 'demand' ? 'up' : tracking?.zone.kind === 'supply' ? 'down' : 'flat'
+    playChime(tone, direction)
+  }, [audibleStage, quoteFresh, setupAudio, tracking?.zone.kind])
   const waiting = guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
     ? !allowEntry ? 'Zona tersentuh. Tunggu feed segar, regime trending dan momentum M5/M15 searah.' :
       bias.direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
@@ -1056,6 +1069,12 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
       <section aria-labelledby="mapping-setup-title" className="min-w-0 rounded-2xl border border-white/10 bg-[#0b1110] p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="text-lg font-bold text-white">XAU/USD · Setup Trading</p>
+          <button type="button" aria-pressed={setupAudio} onClick={() => {
+            if (!setupAudio) playChime('signal', 'flat')
+            setSetupAudio(!setupAudio)
+          }} className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-2.5 py-1.5 text-xs text-white/75">
+            {setupAudio ? <Volume2 size={14} /> : <VolumeX size={14} />} Suara setup {setupAudio ? 'aktif' : 'nonaktif'}
+          </button>
           {quote && <span className="text-xs tabular-nums text-white/55">{quoteFresh ? 'Update' : 'Harga terakhir'} {updateTime(quote)} WIB</span>}
         </div>
         <h2 id="mapping-setup-title" className="mt-4 inline-flex rounded-xl border border-primary/30 bg-primary/10 px-3 py-1.5 text-lg font-bold text-primary" role="status">
@@ -1228,6 +1247,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   // Arah & ringkasan per sesi hari ini (Asia/London/NY, reset harian)
   const sesi = sessionSummary(feed.tf.M15.candles, now)
   // #6 putus feedback loop: verdict AI TIDAK diumpankan ke skor (dulu bikin AI konfirmasi diri sendiri)
+  const hasRiskData = !!(cross.spy || cross.qqq || cross.vixy || cross.btc)
   const riskOn = riskOnScore(cross, usOpen)
   // Makro per-candle (UUP=dolar, IEF=yield 10Y terbalik) — M5/M15/H1, sebanding dgn Teknikal.
   const macroTechReady = macroTech.uup && macroTech.ief
@@ -1320,9 +1340,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       const dekat = kept.find(k => Math.abs(k.price - c.price) < zoneW * 1.4)
       if (!dekat) { kept.push(c); continue }
       // Level yang lebih kuat menggantikan yang lemah di posisi yang sama.
-      if (SRC_RANK[c.src] > SRC_RANK[dekat.src]) dekat.src = c.src
+      if (SRC_RANK[c.src] > SRC_RANK[dekat.src]) Object.assign(dekat, c)
     }
-    return kept.slice(0, 3)
+    return kept.sort((a,b) => Math.abs(a.price - feed.price) - Math.abs(b.price - feed.price)).slice(0, 3)
   }
   const mkZone = (c: LvCand, kind: 'res' | 'sup', idx: number): Zone => ({
     kind, src: c.src, mid: c.price, low: c.price - zoneW, high: c.price + zoneW, dist: c.price - feed.price,
@@ -1444,7 +1464,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     // sinyal paling sering menipu, jadi sengaja tidak dihitung sebagai peluang.
     const momDir = avgMomentum > 15 ? 'BULLISH' : avgMomentum < -15 ? 'BEARISH' : null
     const sigDir = sc.label === 'BULLISH' || sc.label === 'BEARISH' ? sc.label : null
-    const peluang = regime.phase === 'trending' && momDir && sigDir && momDir === sigDir ? momDir : null
+    const peluang = !marketStale && !guardEvent && regime.phase === 'trending' && momDir && sigDir && momDir === confirmedBias.direction && momDir === sigDir ? momDir : null
     // Kunci menyertakan arah: peluang bullish lalu bearish = dua alert berbeda,
     // tapi peluang bullish yang bertahan lama hanya sekali.
     const oppKey = peluang ?? 'none'
@@ -2418,7 +2438,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <StatTile icon={Signal} label="Regime Pasar" value={<span className={regime.c}>{regime.label}</span>} sub={regime.desc} tone="neutral" info="2 kondisi (Ranging · Trending) dari skor kekuatan tren M15 (Efficiency Ratio + ADX + spread DI), dengan histeresis anti-flip. Notifikasi + bunyi otomatis saat regime berubah." />
       <StatTile icon={Zap} label="Momentum" value={<span className={avgMomentum > 15 ? 'text-emerald-400' : avgMomentum < -15 ? 'text-red-400' : 'text-white/70'}>{structure.momentumLabel}</span>} sub={`skor ${avgMomentum >= 0 ? '+' : ''}${avgMomentum.toFixed(0)} · RSI/MACD/Stoch`} tone={avgMomentum > 15 ? 'bull' : avgMomentum < -15 ? 'bear' : 'neutral'} info="Momentum M5 dan M15; koreksi menunjukkan dorongan berlawanan dengan struktur." />
       <StatTile icon={ArrowUpDown} label="Posisi Range Hari Ini" value={`${(dayPos * 100).toFixed(0)}%`} sub={dayPos > 0.7 ? 'dekat high' : dayPos < 0.3 ? 'dekat low' : 'tengah range'} tone={dayPos > 0.7 ? 'bull' : dayPos < 0.3 ? 'bear' : 'neutral'} info={`Posisi harga di antara Low ${f2(feed.dayLow)} dan High ${f2(feed.dayHigh)} hari ini.`} />
-      <StatTile icon={Scale} label="Sentimen Risiko" value={<span className={riskOn < -0.1 ? 'text-emerald-400' : riskOn > 0.1 ? 'text-red-400' : 'text-white/70'}>{riskOn < -0.1 ? 'Risk-Off' : riskOn > 0.1 ? 'Risk-On' : 'Netral'}</span>} sub={riskOn < -0.1 ? 'pasar takut → bullish emas' : riskOn > 0.1 ? 'pasar berani → tekan emas' : 'seimbang'} tone={riskOn < -0.1 ? 'bull' : riskOn > 0.1 ? 'bear' : 'neutral'} info="Dari VIX, S&P500, Nasdaq, BTC. Risk-off (takut) biasanya mengangkat emas." />
+      <StatTile icon={Scale} label="Sentimen Risiko" value={<span className={riskOn < -0.1 ? 'text-emerald-400' : riskOn > 0.1 ? 'text-red-400' : 'text-white/70'}>{!hasRiskData ? 'Data belum tersedia' : riskOn < -0.1 ? 'Risk-Off' : riskOn > 0.1 ? 'Risk-On' : 'Netral'}</span>} sub={!hasRiskData ? 'Menunggu data lintas aset' : riskOn < -0.1 ? 'pasar takut → bullish emas' : riskOn > 0.1 ? 'pasar berani → tekan emas' : 'seimbang'} tone={riskOn < -0.1 ? 'bull' : riskOn > 0.1 ? 'bear' : 'neutral'} info="Dari VIX, S&P500, Nasdaq, BTC. Risk-off (takut) biasanya mengangkat emas." />
     </div>
   )
   // Arah & ringkasan per sesi (Asia/London/NY) — reset otomatis tiap hari

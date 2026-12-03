@@ -19,12 +19,15 @@ const PATTERNS: Record<ChimeKind, { base: number[]; dur: number; gap: number }> 
   signal:   { base: [659, 880, 1175], dur: 0.17, gap: 0.12 },   // E5 → A5 → D6
 }
 
+let audioContext: AudioContext | undefined
+
 export function playChime(kind: ChimeKind = 'regime', dir: ChimeDir = 'up') {
   if (typeof window === 'undefined') return
   try {
     const AC = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext
     if (!AC) return
-    const ctx = new AC()
+    if (!audioContext || audioContext.state === 'closed') audioContext = new AC()
+    const ctx = audioContext
     const pat = PATTERNS[kind]
     // 'flat' memakai satu nada berulang: perubahan ke netral bukan kabar baik
     // maupun buruk, jadi tidak pantas berbunyi naik atau turun.
@@ -44,10 +47,10 @@ export function playChime(kind: ChimeKind = 'regime', dir: ChimeDir = 'up') {
         g.gain.setValueAtTime(0.0001, t0 + start)
         g.gain.exponentialRampToValueAtTime(0.3, t0 + start + 0.02)
         g.gain.exponentialRampToValueAtTime(0.0001, t0 + start + pat.dur)
+        o.onended = () => { o.disconnect(); g.disconnect() }
         o.start(t0 + start); o.stop(t0 + start + pat.dur + 0.02)
       })
-      const total = (freqs.length - 1) * pat.gap + pat.dur
-      setTimeout(() => ctx.close().catch(() => {}), (total + 0.4) * 1000)
+
     }
     if (ctx.state === 'suspended') ctx.resume().then(play).catch(() => {})
     else play()

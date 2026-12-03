@@ -177,11 +177,12 @@ export function scores(tf: Record<TF, TFData>, macro: Record<string, MacroPoint>
   const macroScore = fastMacro
     ? clamp(fastMacro.dollarImpact * 0.45 + fastMacro.yieldImpact * 0.35 + dir('realyield') * 100 * 0.20, -100, 100)
     : clamp(-(dollarDir * 0.4 + dir('us10y') * 0.35 + dir('realyield') * 0.25), -1, 1) * 100
-  const senti = newsScore != null ? clamp(newsScore / 100 * 0.7 + riskOn * 0.3, -1, 1) * 100 : riskOn * 100
+  const senti = newsScore != null ? clamp(newsScore / 100 * 0.7 - riskOn * 0.3, -1, 1) * 100 : -riskOn * 100
   const overall = macroScore * 0.3 + tech * 0.45 + senti * 0.25
   const label: Dir = overall > 20 ? 'BULLISH' : overall < -20 ? 'BEARISH' : 'NETRAL'
   const sgn = (x: number) => Math.sign(Math.round(x))
-  const agree = new Set([sgn(macroScore), sgn(tech), sgn(senti)]).size === 1 ? 3 : (sgn(macroScore) === sgn(tech) || sgn(tech) === sgn(senti) || sgn(macroScore) === sgn(senti)) ? 2 : 1
+  const signs = [macroScore, tech, senti].map(sgn)
+  const agree = Math.max(signs.filter(sign => sign === 1).length, signs.filter(sign => sign === -1).length)
   const mag = (Math.abs(macroScore) + Math.abs(tech) + Math.abs(senti)) / 3
   const confidence = Math.round(clamp((agree / 3) * 0.6 + (mag / 100) * 0.4, 0, 1) * 100)
   return { macro: macroScore, tech, senti, overall, label, confidence }
