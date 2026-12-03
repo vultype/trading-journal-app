@@ -887,10 +887,15 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const session = hh >= 12 && hh < 16 ? 'London × New York' : hh >= 7 && hh < 12 ? 'London' : hh >= 16 && hh < 21 ? 'New York' : 'Asia'
 
   if (!live.data) return (
-    <div className="min-h-screen flex flex-col items-center justify-center bg-[#060a09] text-white/50 gap-3">
-      {live.status === 'error' ? <WifiOff className="text-red-400" /> : <Radio className="animate-pulse text-primary" />}
-      <p className="text-sm">{live.status === 'error' ? 'Data belum tersedia — mencoba lagi…' : 'Menghubungkan data pasar…'}</p>
-    </div>
+    <main className="min-h-screen bg-[#060a09] px-4 py-6 text-white">
+      <div className="mx-auto max-w-6xl space-y-4">
+        <div className="flex items-center gap-2 text-sm text-white/70" role="status">
+          {live.status === 'error' ? <WifiOff className="size-4 text-red-400" /> : <Radio className="size-4 animate-pulse text-primary" />}
+          <span>Menunggu candle XAU/USD M5, M15, dan H1 untuk mengaktifkan Analisa AI. Terminal mencoba lagi otomatis.</span>
+        </div>
+        <TradingViewChart symbol="OANDA:XAUUSD" chartStyle="2" height={520} />
+      </div>
+    </main>
   )
 
   const feed = live.data, up = feed.changePct >= 0
