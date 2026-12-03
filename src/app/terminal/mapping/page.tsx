@@ -52,7 +52,7 @@ export default function MappingPage() {
   const [context, setContext] = useState<Partial<Record<ContextTF, Candle[]>>>({})
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [error, setError] = useState(false)
-  const [filter, setFilter] = useState<'all' | 'supply' | 'demand' | 'rbs'>('all')
+  const [filter, setFilter] = useState<'all' | 'base' | 'flip'>('all')
   const [telegramTest, setTelegramTest] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   async function sendTelegramTest() {
     setTelegramTest('sending')
@@ -122,7 +122,7 @@ export default function MappingPage() {
   const last = candles.at(-1)
 
   const visible = zones
-    .filter(zone => filter === 'all' || (zone.rbs ? filter === 'rbs' : zone.kind === filter))
+    .filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
   const selectedZone = visible.find(zone => zone.key === selected)
   const distance = (low: number, high: number) => last ? Math.max(low - last.c, last.c - high, 0) : 0
   const cards = [
@@ -192,9 +192,9 @@ export default function MappingPage() {
               <aside className="space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
                 <h2 className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona terdekat</h2>
                 <div className="flex gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
-                  {(['all', 'supply', 'demand', 'rbs'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
+                  {(['all', 'base', 'flip'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
                     className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold ${filter === value ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}
-                    onClick={() => { setFilter(value); setSelected(null) }}>{value === 'all' ? 'Semua' : value === 'rbs' ? 'RBS' : value === 'supply' ? 'Supply' : 'Demand'}</button>)}
+                    onClick={() => { setFilter(value); setSelected(null) }}>{value === 'all' ? 'Gabungan' : value === 'base' ? 'Demand / Supply' : 'RBS / SBR'}</button>)}
                 </div>
                 {visible.length ? (
                   <ul className="space-y-2">

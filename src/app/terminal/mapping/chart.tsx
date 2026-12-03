@@ -94,7 +94,7 @@ export function MappingChart({ target, candles, zones, selectedKey }: { target: 
     if (!series) return
     zoneRef.current = zones.flatMap(zone => {
       const start = candles.find(bar => bar.t >= zone.time)
-      return start ? [{ label: zone.label, time: seconds(start.t), high: zone.high, low: zone.low, rbs: !!zone.rbs, supply: zone.kind === 'supply', priority: zone.priority, selected: zone.key === selectedKey }] : []
+      return start ? [{ label: zone.label, time: seconds(start.t), high: zone.high, low: zone.low, rbs: zone.flip === 'RBS', supply: zone.kind === 'supply', priority: zone.priority, selected: zone.key === selectedKey }] : []
     })
     const rows = candles.map(bar => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c }))
     const previous = plotted.current

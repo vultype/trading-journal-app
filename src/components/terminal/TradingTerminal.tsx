@@ -22,7 +22,7 @@ import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
 import { scalpSetup } from '@/lib/scalp-setup'
-import { mapZones, type RankedZone } from '@/app/terminal/mapping/zones'
+import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
 import { MappingSetupLog } from '@/app/terminal/mapping/setup-log'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
@@ -1014,6 +1014,9 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
   const momentumAligned = context && (bias.direction === 'BULLISH' ? context.momentum > 15 : bias.direction === 'BEARISH' && context.momentum < -15)
   const allowEntry = !!momentumAligned && !!setup?.fresh && setup.regime === 'trending' && !guard
   const quotePrice = live.data?.price
+  const location = setup?.fresh && quoteFresh && live.data && context
+    ? marketLocation(zones, live.data.price, live.data.tf.M5.atr, context.momentum, bias.direction)
+    : null
   const fallbackLevels = useMemo(() => swingLevels(closedM15 ?? []), [closedM15])
 
   useEffect(() => {
@@ -1101,6 +1104,15 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
           <div className="mt-4 space-y-1.5 text-sm">
             {[['Regime M15', context?.regime.label], ['Momentum M5 / M15', context?.momentumLabel]].map(([label,value]) =>
               <div key={label} className="flex justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2"><span className="text-white/60">{label}</span><strong>{value}</strong></div>)}
+          </div>
+          <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
+            <h3 className="text-xs font-semibold text-white/60">Status harga saat ini</h3>
+            <p className="mt-1 text-sm font-bold">{location?.status ?? 'Menunggu harga dan candle segar'}</p>
+            {location && <dl className="mt-2 space-y-1.5 text-xs">
+              {([['BUY', location.buy], ['SELL', location.sell]] as const).map(([side, assessment]) =>
+                <div key={side} className="flex gap-2"><dt className="w-9 shrink-0 font-bold">{side}</dt>
+                  <dd className={assessment.includes('FOMO') ? 'text-amber-300' : 'text-white/75'}>{assessment}</dd></div>)}
+            </dl>}
           </div>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             {([['Makro', result.macro], ['Teknikal', result.tech], ['Sentimen', result.senti]] as const).map(([label, score]) => (

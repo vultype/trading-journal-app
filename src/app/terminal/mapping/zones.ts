@@ -1,5 +1,5 @@
 export type Candle = { t: number; o: number; h: number; l: number; c: number }
-type Zone = { rbs?: boolean; index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
+type Zone = { flip?: 'RBS' | 'SBR'; index: number; kind: 'supply' | 'demand'; low: number; high: number; priority: boolean }
 
 export function mapZones(candles: Candle[], now = Date.now(), duration = 300_000, allCandidates = false): Zone[] {
   const offset = Math.max(0, candles.length - 90)
@@ -45,7 +45,17 @@ export function mapZones(candles: Candle[], now = Date.now(), duration = 300_000
         const after = later.slice(breakout + 1)
         const retest = after.find(b => b.l <= bar.h && b.h >= supplyFloor && b.c > bar.h)
         if (retest && after.every(b => b.c >= supplyFloor)) {
-          candidates.push({ index: retest.index, kind: 'demand', rbs: true, low: supplyFloor, high: bar.h, priority: false })
+          candidates.push({ index: retest.index, kind: 'demand', flip: 'RBS', low: supplyFloor, high: bar.h, priority: false })
+        }
+      }
+    }
+    if (neighbors.every(b => b.l > bar.l)) {
+      const breakdown = later.findIndex((b, j) => j >= 2 && b.c < bar.l - departure && b.c < b.o)
+      if (breakdown >= 0) {
+        const after = later.slice(breakdown + 1)
+        const retest = after.find(b => b.h >= bar.l && b.l <= demandCeiling && b.c < bar.l)
+        if (retest && after.every(b => b.c <= demandCeiling)) {
+          candidates.push({ index: retest.index, kind: 'supply', flip: 'SBR', low: bar.l, high: demandCeiling, priority: false })
         }
       }
     }
@@ -56,7 +66,7 @@ export function mapZones(candles: Candle[], now = Date.now(), duration = 300_000
   if (allCandidates) return result
   const selected: Zone[] = []
   for (const zone of result.sort((a,b) => Number(b.priority) - Number(a.priority) || b.index - a.index)) {
-    const group = selected.filter(other => other.kind === zone.kind && !!other.rbs === !!zone.rbs)
+    const group = selected.filter(other => other.kind === zone.kind && other.flip === zone.flip)
     if (group.length < 2 && !group.some(other => other.low <= zone.high && zone.low <= other.high) &&
         !selected.some(other => other.kind === zone.kind && other.index === zone.index)) selected.push(zone)
   }
@@ -77,18 +87,44 @@ export function rankedZones(feeds: Partial<Record<ZoneTF, Candle[]>>, price: num
     return mapZones(bars, now, duration, true).flatMap(zone => {
       if (zone.kind === 'demand' ? price < zone.low : price > zone.high) return []
       const time = bars[zone.index].t
-      const label = (zone.rbs ? 'RBS' : zone.kind === 'demand' ? 'Demand' : 'Supply') + ' ' + tf
+      const label = (zone.flip ?? (zone.kind === 'demand' ? 'Demand' : 'Supply')) + ' ' + tf
       const distance = Math.max(zone.low - price, price - zone.high, 0)
-      const rank = distance / (zone.priority ? 1.5 : zone.rbs ? 1.25 : 1)
+      const rank = distance / (zone.priority ? 1.5 : zone.flip ? 1.25 : 1)
       return [{ ...zone, tf, time, key: label + ':' + time, label, rank }]
     })
   })
   candidates.sort((a,b) => a.rank - b.rank || Number(b.priority) - Number(a.priority) || b.time - a.time)
   const kept: RankedZone[] = []
   for (const zone of candidates) {
-    const group = kept.filter(other => other.kind === zone.kind && !!other.rbs === !!zone.rbs)
+    const group = kept.filter(other => other.kind === zone.kind && other.flip === zone.flip)
     if (group.length >= 2 || group.some(other => zone.low <= other.high && other.low <= zone.high)) continue
     kept.push(zone)
   }
   return kept
+}
+
+export function marketLocation(zones: RankedZone[], price: number, atr: number, momentum: number, bias: string) {
+  const inside = zones.filter(zone => price >= zone.low && price <= zone.high)
+  const correcting = (bias === 'BULLISH' && momentum < -15) || (bias === 'BEARISH' && momentum > 15)
+  const status = [
+    inside.length ? 'Di dalam ' + inside.map(zone => zone.label).join(' / ') : zones.length ? 'Di luar zona terpilih' : 'Menunggu zona',
+    correcting ? 'Koreksi terhadap struktur M15' : '',
+  ].filter(Boolean).join(' · ')
+
+  function assess(buy: boolean) {
+    const side = buy ? 'demand' : 'supply'
+    const own = inside.find(zone => zone.kind === side)
+    const opposite = inside.find(zone => zone.kind !== side)
+    if (own && opposite) return 'Zona bertumpuk · tunggu konfirmasi'
+    if (own) return own.label + ' tersentuh · periksa tahap setup'
+    if (opposite) return 'Risiko FOMO · harga berada di ' + opposite.label
+    const eligible = zones.filter(zone => zone.kind === side && (buy ? zone.high < price : zone.low > price))
+    if (!eligible.length) return 'Zona acuan belum tersedia'
+    const distance = Math.min(...eligible.map(zone => buy ? price - zone.high : zone.low - price))
+    if (!(atr > 0)) return 'Menunggu ATR M5'
+    const multiple = distance / atr
+    const chasing = multiple >= 1 && (buy ? momentum > 15 : momentum < -15)
+    return (chasing ? 'Risiko FOMO' : 'Di luar zona') + ' · ' + multiple.toFixed(1) + ' ATR dari ' + (buy ? 'support' : 'resistance')
+  }
+  return { status, buy: assess(true), sell: assess(false) }
 }
