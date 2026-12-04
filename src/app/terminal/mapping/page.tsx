@@ -47,7 +47,7 @@ export default function MappingPage() {
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
-  const [filter, setFilter] = useState<'all' | 'base' | 'flip'>('all')
+  const [filter, setFilter] = useState<'nearest' | 'all' | 'base' | 'flip'>('nearest')
   const [telegramTest, setTelegramTest] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   async function sendTelegramTest() {
     setTelegramTest('sending')
@@ -130,9 +130,10 @@ export default function MappingPage() {
   const last = candles.at(-1)
   const error = errors.M5
 
-  const visible = zones
-    .filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
   const distance = (low: number, high: number) => last ? Math.max(low - last.c, last.c - high, 0) : 0
+  const visible = filter === 'nearest' ? [...zones].sort((a, b) => distance(a.low, a.high) - distance(b.low, b.high))
+    .filter((zone, index, ordered) => ordered.findIndex(item => item.kind === zone.kind) === index)
+    : zones.filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
 
   return (
     <main className="min-h-screen bg-[#060a09] text-white">
@@ -165,7 +166,7 @@ export default function MappingPage() {
           </div>
         )}
         {last && (
-          <section className="space-y-2" aria-label="Indikator lintas timeframe">
+          <details className="space-y-2 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer text-sm font-semibold">Konteks market · Indikator lintas timeframe</summary>
             <div className="grid gap-2 sm:grid-cols-3">
               {[{ tf: 'M5', value: market }, ...higher].map(({ tf, value }) => (
                 <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
@@ -181,7 +182,7 @@ export default function MappingPage() {
               ))}
             </div>
             <p className="text-xs text-white/50">Persentase menunjukkan keselarasan indikator pada candle tertutup. Volatilitas membandingkan gerak terbaru dengan kondisi biasanya.</p>
-          </section>
+          </details>
         )}
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
           <section id="mapping-chart" aria-labelledby="mapping-chart-title" className="min-w-0 scroll-mt-24 space-y-3">
@@ -206,10 +207,10 @@ export default function MappingPage() {
           </section>
           <aside id="mapping-zones" aria-labelledby="mapping-zones-title" className="scroll-mt-24 space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
             <h2 id="mapping-zones-title" className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona terdekat</h2>
-            <div className="flex gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
-              {(['all', 'base', 'flip'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
+            <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
+              {(['nearest', 'all', 'base', 'flip'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
                 className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold ${filter === value ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}
-                onClick={() => { setFilter(value); setSelected(null) }}>{value === 'all' ? 'Gabungan' : value === 'base' ? 'Demand / Supply' : 'RBS / SBR'}</button>)}
+                onClick={() => { setFilter(value); setSelected(null) }}>{value === 'nearest' ? 'Terdekat' : value === 'all' ? 'Gabungan' : value === 'base' ? 'Demand / Supply' : 'RBS / SBR'}</button>)}
             </div>
             {visible.length ? (
               <ul className="space-y-2">
@@ -227,6 +228,9 @@ export default function MappingPage() {
                     className={`w-full rounded-lg border p-3 text-left ${active ? 'border-primary/60 bg-primary/10' : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.07]'}`}>
                     <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.label}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
                     <span className="mt-1 block text-sm font-bold tabular-nums">{price(zone.low)} – {price(zone.high)}</span>
+                    <span className="mt-1 block text-xs text-white/70">{zone.flip
+                      ? `Break–retest terkonfirmasi · ${zone.retests ?? 0} uji tambahan`
+                      : zone.retests ? `Sudah diuji · ${zone.retests} kali` : 'Fresh · belum diuji ulang'}</span>
                     <span className="mt-1 block text-xs text-white/55">{gap === 0 ? 'Di dalam zona' : `${price(gap)} poin ke zona`}</span>
                   </button></li>
                 })}

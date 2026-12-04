@@ -1,9 +1,10 @@
 import { mappingSetupTrigger, mappingSetupWindow, planTarget } from '@/app/terminal/mapping/setup-tracker'
+import { mappingCost, mappingEntryBand, mappingEntryRR, mappingEntryValidity, withinMappingEntry } from './mapping-entry'
 import type { Candle, RankedZone } from '@/app/terminal/mapping/zones'
 import type { ZoneTouchState } from './mapping-touches'
 import type { scalpMarketContext } from './scalp-market-context'
 
-type Stage = 'touch' | 'aligned' | 'entry' | 'failed' | 'target'
+type Stage = 'touch' | 'aligned' | 'entry' | 'failed' | 'target' | 'missed'
 type Setup = {
   zone: RankedZone
   touchedAt: number
@@ -11,14 +12,18 @@ type Setup = {
   plannedTarget?: number
   plannedSource?: string
   entryAt?: number
+  entryPrice?: number
 }
 
 export type MappingAlertState = ZoneTouchState & {
   setups?: Setup[]
   pending?: Event[]
+  outcomes?: Partial<Record<'Demand/Supply' | 'RBS/SBR', {
+    samples: number; targets: number; sumR: number
+  }>>
 }
 
-type Event = { stage: Stage; zone: RankedZone; at: number; detail: string }
+type Event = { stage: Stage; zone: RankedZone; at: number; detail: string; expiresAt?: number; band?: NonNullable<ReturnType<typeof mappingEntryBand>>; realizedR?: number }
 type Input = {
   touches: { zone: RankedZone; at: number; wick: boolean }[]
   zones: RankedZone[]
@@ -65,15 +70,15 @@ export function advanceMappingAlerts(previous: Setup[], input: Input) {
     const eventTime = firstLevel ? firstLevel.t + minute : observedAt
     const direction = buy ? 'BULLISH' : 'BEARISH'
     const aligned = !!context && context.bias.direction === direction && !context.confirmation
-    const fail = (reason: string, at = observedAt) => events.push({ stage: 'failed', zone, at, detail: reason })
+    const fail = (reason: string, at = observedAt, realizedR?: number) => events.push({ stage: 'failed', zone, at, detail: reason, realizedR })
 
     if (breaks(eventPrice)) {
-      fail(`${zone.kind === 'demand' ? 'Demand' : 'Supply'} jebol. Harga ${eventPrice.toFixed(2)} melewati batas ${stop.toFixed(2)}.`, eventTime)
+      fail(`${zone.kind === 'demand' ? 'Demand' : 'Supply'} jebol. Harga ${eventPrice.toFixed(2)} melewati batas ${stop.toFixed(2)}.`, eventTime, setup.entryPrice === undefined ? undefined : -1)
       continue
     }
     if (reachesTarget(eventPrice)) {
-      if (entryAt) events.push({ stage: 'target', zone, at: eventTime, detail: `Harga mencapai TP ${setup.plannedTarget!.toFixed(2)} · ${setup.plannedSource}.` })
-      else fail(`Harga sudah mencapai target ${setup.plannedTarget!.toFixed(2)} sebelum konfirmasi entry.`, eventTime)
+      if (entryAt) events.push({ stage: 'target', zone, at: eventTime, realizedR: setup.entryPrice === undefined ? undefined : mappingEntryRR(setup.entryPrice, stop, setup.plannedTarget!), detail: `Harga mencapai TP ${setup.plannedTarget!.toFixed(2)} · ${setup.plannedSource}.` })
+      else events.push({ stage: 'missed', zone, at: eventTime, detail: 'Harga sudah mencapai target sebelum entry.' })
       continue
     }
     if (entryAt) {
@@ -110,9 +115,22 @@ export function advanceMappingAlerts(previous: Setup[], input: Input) {
       const trigger = mappingSetupTrigger(next, m1, now, price)
       const validPrice = buy ? price > stop && price < next.plannedTarget : price < stop && price > next.plannedTarget
       if (trigger && observedAt >= trigger.closedAt && validPrice) {
+        const band = mappingEntryBand(buy, trigger.level, stop, next.plannedTarget)
+        if (!band || !withinMappingEntry(price, band)) {
+          events.push({ stage: 'missed', zone, at: observedAt, detail: 'Harga di luar rentang entry dengan RR minimum 2R.' })
+          continue
+        }
+        const expiresAt = Math.min(trigger.closedAt + mappingEntryValidity, touchedAt + mappingSetupWindow)
+        if (now >= expiresAt) {
+          events.push({ stage: 'missed', zone, at: observedAt, detail: 'Masa berlaku pemicu M1 berakhir.' })
+          continue
+        }
         next.entryAt = observedAt
-        events.push({ stage: 'entry', zone, at: observedAt, detail:
-          `M1 ditutup melewati ${trigger.level.toFixed(2)}. Harga pantau ${price.toFixed(2)} · Batas batal ${stop.toFixed(2)} · TP ${next.plannedTarget.toFixed(2)} (${next.plannedSource}).` })
+        next.entryPrice = price
+        const rr = mappingEntryRR(price, stop, next.plannedTarget)
+        const rrLabel = mappingCost === null ? 'RR kotor · biaya belum tersedia' : 'Estimasi RR setelah biaya'
+        events.push({ stage: 'entry', zone, at: observedAt, expiresAt, band, detail:
+          `Rentang entry ${band.low.toFixed(2)}–${band.high.toFixed(2)} · Harga pantau ${price.toFixed(2)}.\nBatas batal ${stop.toFixed(2)} · TP ${next.plannedTarget.toFixed(2)} (${next.plannedSource}).\n${rrLabel} ${rr.toFixed(2)}R · Berlaku sampai ${expiryTime.format(expiresAt)} WIB.` })
       }
     }
     setups.push(next)
@@ -127,8 +145,26 @@ const headings: Record<Event['stage'], string> = {
   entry: '🟢 Boleh entry',
   failed: '❌ Setup gagal',
   target: '🎯 TP tercapai',
+  missed: '⌛ Entry terlewat',
 }
 const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
+
+const expiryTime = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit', timeZone: 'Asia/Jakarta' })
+
+export function recordMappingOutcomes(previous: MappingAlertState['outcomes'], events: Event[]) {
+  const outcomes = { ...previous }
+  for (const event of events) {
+    if (event.realizedR === undefined) continue
+    const kind = event.zone.flip ? 'RBS/SBR' : 'Demand/Supply'
+    const before = outcomes[kind] ?? { samples: 0, targets: 0, sumR: 0 }
+    outcomes[kind] = {
+      samples: before.samples + 1,
+      targets: before.targets + Number(event.stage === 'target'),
+      sumR: before.sumR + event.realizedR,
+    }
+  }
+  return outcomes
+}
 
 export function formatMappingAlert({ stage, zone, at, detail }: Event) {
   const side = zone.kind === 'demand' ? 'BUY' : 'SELL'

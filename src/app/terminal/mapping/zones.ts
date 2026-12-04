@@ -75,7 +75,7 @@ export function mapZones(candles: Candle[], now = Date.now(), duration = 300_000
 
 export const zoneDurations = { M5: 300_000, M15: 900_000, M30: 1_800_000, H1: 3_600_000 }
 export type ZoneTF = keyof typeof zoneDurations
-export type RankedZone = Zone & { tf: ZoneTF; time: number; key: string; label: string }
+export type RankedZone = Zone & { tf: ZoneTF; time: number; key: string; label: string; retests?: number }
 
 export function rankedZones(feeds: Partial<Record<ZoneTF, Candle[]>>, price: number, now = Date.now()): RankedZone[] {
   if (!(price > 0)) return []
@@ -90,7 +90,16 @@ export function rankedZones(feeds: Partial<Record<ZoneTF, Candle[]>>, price: num
       const label = (zone.flip ?? (zone.kind === 'demand' ? 'Demand' : 'Supply')) + ' ' + tf
       const distance = Math.max(zone.low - price, price - zone.high, 0)
       const rank = distance / (zone.priority ? 1.5 : zone.flip ? 1.25 : 1)
-      return [{ ...zone, tf, time, key: label + ':' + time, label, rank }]
+      let retests = 0
+      let previousOverlap = false
+      // For flips, the defining retest is already included in the zone's anchor.
+      for (const bar of bars.slice(zone.index + (zone.flip ? 1 : 4))) {
+        if (bar.t + duration > now) break
+        const overlaps = bar.l <= zone.high && bar.h >= zone.low
+        if (overlaps && !previousOverlap) retests++
+        previousOverlap = overlaps
+      }
+      return [{ ...zone, tf, time, key: label + ':' + time, label, rank, retests }]
     })
   })
   candidates.sort((a,b) => a.rank - b.rank || Number(b.priority) - Number(a.priority) || b.time - a.time)

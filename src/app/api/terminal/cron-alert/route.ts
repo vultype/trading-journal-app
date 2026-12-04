@@ -1,8 +1,9 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
 import { rankedZones, type Candle, type ZoneTF } from '@/app/terminal/mapping/zones'
+import { withinMappingEntry } from '@/lib/mapping-entry'
 import { trackZoneTouches } from '@/lib/mapping-touches'
-import { advanceMappingAlerts, formatMappingAlert } from '@/lib/mapping-alert-flow'
+import { advanceMappingAlerts, formatMappingAlert, recordMappingOutcomes } from '@/lib/mapping-alert-flow'
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
@@ -126,8 +127,12 @@ async function notifyMapping(
     const { setups, events } = fresh ? advanceMappingAlerts(previous?.setups ?? [], {
       touches, zones, m1, price, observedAt, now, liveQuote: !!freshQuote, context, guard: guard.active, fallbackLevels,
     }) : { setups: previous.setups ?? [], events: [] }
+    const outcomes = recordMappingOutcomes(previous?.outcomes, events)
     const pending = [...(previous?.pending ?? []), ...events].filter(event =>
-      event.stage !== 'entry' || (now - event.at < 90_000 &&
+      event.stage !== 'entry' || (event.expiresAt !== undefined && now < event.expiresAt &&
+        !!event.band && withinMappingEntry(price, event.band) && !!freshQuote &&
+        !guard.active && context?.regime.phase === 'trending' && !context.confirmation &&
+        context.bias.direction === (event.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH') &&
         setups.some(setup => setup.zone.key === event.zone.key && setup.entryAt === event.at)),
     )
 
@@ -146,12 +151,12 @@ async function notifyMapping(
       const telegram = await sendTelegram([header, ...batch, footer].join('\n\n'), chatId)
       if (!telegram.ok) return {
         result: { status: 'error', count: 0, error: telegram.error ?? 'Telegram gagal mengirim', pending: pending.length },
-        state: { ...state, setups, pending },
+        state: { ...state, setups, pending, outcomes },
       }
     }
     return {
       result: { status: 'checked', count: batch.length, pending: pending.length - batch.length },
-      state: { ...state, setups, pending: pending.slice(batch.length) },
+      state: { ...state, setups, outcomes, pending: pending.slice(batch.length) },
     }
   })
   return result ?? { status: 'already_running', count: 0 }

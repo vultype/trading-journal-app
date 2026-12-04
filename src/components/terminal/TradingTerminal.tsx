@@ -24,6 +24,7 @@ import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
+import { mappingCost, mappingEntryRR } from '@/lib/mapping-entry'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
@@ -944,7 +945,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
   const candidate = zones.find(item => item.kind === (direction === 'BEARISH' ? 'supply' : direction === 'BULLISH' ? 'demand' : null))
   const zone = tracking?.zone ?? candidate
   const zoneKey = zone?.key
-  const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
+  const finished = tracking?.status === 'target' || tracking?.status === 'stopped' || tracking?.status === 'missed'
   const position = tracking && 'entry' in tracking ? tracking : null
   const activeTarget = finished ? null : position?.target ?? tracking?.plannedTarget ?? null
   useEffect(() => { onTarget(activeTarget) }, [onTarget, activeTarget])
@@ -955,7 +956,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
     clamp(((quotePrice ?? position.entry) - position.entry) / (position.target - position.entry) * 100, 0, 100) : 0
   const gap = zone && quotePrice !== undefined ? Math.max(zone.low - quotePrice, quotePrice - zone.high, 0) : null
   const title = tracking?.status === 'target' ? 'TP tercapai' : tracking?.status === 'stopped' ? 'Setup batal' :
-    position ? 'Posisi jalan' : !quoteFresh ? 'Menunggu data' : guard && stage < 1 ? 'Ditahan' : stage < 0 ? 'Tenang' : mappingSteps[stage].label
+    tracking?.status === 'missed' ? 'Entry terlewat' : position ? 'Setup dipantau' : !quoteFresh ? 'Menunggu data' : guard && stage < 1 ? 'Ditahan' : stage < 0 ? 'Tenang' : mappingSteps[stage].label
   const audibleStage = tracking?.status ?? (candidate ? 'watch' : 'idle')
   useEffect(() => {
     if (!quoteFresh) return
@@ -967,7 +968,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
       tracking?.zone.kind === 'demand' ? 'up' : tracking?.zone.kind === 'supply' ? 'down' : 'flat'
     playChime(tone, direction)
   }, [audibleStage, quoteFresh, setupAudio, tracking?.zone.kind])
-  const waiting = guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
+  const waiting = tracking?.status === 'missed' ? tracking.reason : guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
     ? !allowEntry ? 'Zona tersentuh. ' + (setup?.fresh ? context?.confirmation ?? 'Tunggu regime M15 trending.' : 'Menunggu feed segar.') :
       direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
         ? 'Zona tersentuh. Tunggu struktur M15 searah.' : 'Tunggu close M1 melewati candle sentuhan dan adanya target.'
@@ -976,6 +977,17 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
   const updateTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString('id-ID', {
     timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit',
   })
+
+  const entryPlan = !finished && tracking && 'entryBand' in tracking ? tracking : null
+  const checkSide = zone?.kind === 'demand' ? 'BULLISH' : 'BEARISH'
+  const alignmentReady = !!zone && !!setup?.fresh && direction === checkSide && !context?.confirmation
+  const entryChecks = [
+    { title: 'Data harga', ready: quoteFresh && !!setup?.fresh, waiting: 'Menunggu data segar' },
+    { title: 'Lokasi zona', ready: !!tracking && !finished, waiting: 'Menunggu sentuhan' },
+    { title: 'Arah M15 / H1 dan M5', ready: alignmentReady, waiting: context?.confirmation ?? 'Menunggu arah sejalan' },
+    { title: 'Regime dan News Guard', ready: !!setup?.fresh && context?.regime.phase === 'trending' && !guard, waiting: guard ? 'News Guard aktif' : 'Menunggu M15 trending' },
+    { title: 'Pemicu M1 dan ruang ke TP', ready: !!entryPlan, waiting: tracking?.status === 'missed' ? tracking.reason : 'Menunggu close M1 dan RR ≥ 2R' },
+  ]
 
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -1026,16 +1038,27 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
             </div>
           </div>}
         </div>
+        <section aria-label="Validasi entry" className="mt-4 space-y-3 rounded-xl border border-white/10 bg-black/20 p-4">
+          <h3 className="text-sm font-semibold">Validasi Entry</h3>
+          <ul className="space-y-2 text-xs">
+            {entryChecks.map(check => <li key={check.title} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+              <span className="text-white/80">{check.title}</span>
+              <span className={check.ready ? 'text-emerald-300' : 'text-white/55'}>{check.ready ? 'Terpenuhi' : check.waiting}</span>
+            </li>)}
+          </ul>
+          <p className="text-xs text-white/55">{mappingCost === null ? 'Spread dan biaya belum tersedia. Perhitungan memakai RR kotor.' : `Estimasi spread dan biaya ${f2(mappingCost)} poin.`}</p>
+          {entryPlan && <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs tabular-nums">
+            <p className="font-semibold text-emerald-300">Rentang entry {f2(entryPlan.entryBand.low)}–{f2(entryPlan.entryBand.high)}</p>
+            <p className="mt-1 text-white/75">Batas batal {f2(entryPlan.stop)} · TP {f2(entryPlan.target)} · Berlaku sampai {updateTime(entryPlan.expiresAt)} WIB</p>
+            {quoteFresh && (position || quotePrice !== undefined) && <p className="mt-1 text-white/75">{mappingCost === null ? 'RR kotor' : 'Estimasi RR setelah biaya'} {mappingEntryRR(position?.entry ?? quotePrice!, entryPlan.stop, entryPlan.target).toFixed(2)}R</p>}
+          </div>}
+        </section>
       </section>
       <section aria-label="Bias menyeluruh" className="rounded-xl border border-white/10 bg-[#0b1110] p-4">
       <h2 className="text-lg font-bold text-white">Ringkasan Market</h2>
       {result ? (
         <>
-          <div className="mt-4 grid grid-cols-[minmax(0,1.3fr)_1fr_1fr] items-center gap-2">
-            <div><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
-            <div className="border-l border-white/10 pl-2 text-xs text-white/60">Lintas aset<strong className="mt-1 block text-xl text-white">{Math.round(result.overall)}</strong></div>
-            <div className="border-l border-white/10 pl-2 text-xs text-white/60">Keyakinan model<strong className="mt-1 block text-xl text-white">{result.confidence}%</strong></div>
-          </div>
+          <div className="mt-4"><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
           <div className="mt-4 space-y-1.5 text-sm">
             {[
               ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
@@ -1082,8 +1105,9 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
               ))}
             </div>}
           </section>
-          <section aria-labelledby="mapping-pillars" className="mt-4">
-            <h3 id="mapping-pillars" className="text-sm font-semibold">Faktor penggerak XAU/USD</h3>
+          <details className="mt-4 rounded-lg border border-white/10 p-3">
+            <summary className="cursor-pointer text-sm font-semibold">Konteks market · Faktor penggerak XAU/USD</summary>
+            <p className="mt-2 text-xs text-white/65">Skor lintas aset {Math.round(result.overall)} · Keyakinan model {result.confidence}%</p>
             <dl className="mt-2 grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
               {([
                 ['Makro', result.macro, 'Dolar AS dan yield obligasi', !!(macro?.dollar || macro?.us10y || macro?.realyield)],
@@ -1101,7 +1125,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
               })}
             </dl>
             <p className="mt-2 text-[11px] text-white/60">Skor arah dari −100 sampai +100.</p>
-          </section>
+          </details>
         </>
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
       

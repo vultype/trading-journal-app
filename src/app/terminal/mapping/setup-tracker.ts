@@ -1,14 +1,16 @@
 import type { Candle } from './zones'
+import { mappingEntryBand, mappingEntryValidity, withinMappingEntry } from '@/lib/mapping-entry'
 
 export type SetupZone = { key?: string; label?: string; kind: 'demand' | 'supply'; low: number; high: number; time: number }
 type Touch = { plannedTarget?: number; plannedSource?: string; zone: SetupZone; touchedAt: number }
-type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string }
+type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string; entryBand: NonNullable<ReturnType<typeof mappingEntryBand>>; expiresAt: number }
 type Position = EntryPlan & { entry: number; enteredAt: number }
 export type CompletedMappingSetup = { status: 'target' | 'stopped'; endedAt: number; exit: number } & Position
 export type MappingSetup =
   | ({ status: 'touched' } & Touch)
   | ({ status: 'confirmed' } & EntryPlan)
   | ({ status: 'running' } & Position)
+  | ({ status: 'missed'; endedAt: number; reason: string } & Touch)
   | CompletedMappingSetup
 
 const minute = 60_000
@@ -44,7 +46,7 @@ export function advanceMappingSetup(
   }
 
   const inside = (zone: SetupZone) => quote >= zone.low && quote <= zone.high
-  if (!previous || previous.status === 'target' || previous.status === 'stopped') {
+  if (!previous || previous.status === 'target' || previous.status === 'stopped' || previous.status === 'missed') {
     const preferred = direction === 'BULLISH' ? 'demand' : direction === 'BEARISH' ? 'supply' : null
     const zone = zones.find(item => item.kind === preferred && inside(item)) ?? zones.find(inside)
     if (!zone || (previous && quoteAt <= previous.endedAt)) return previous
@@ -54,10 +56,18 @@ export function advanceMappingSetup(
   const buy = previous.zone.kind === 'demand'
   const aligned = direction === (buy ? 'BULLISH' : 'BEARISH')
   const stop = buy ? previous.zone.low : previous.zone.high
-  if (now - previous.touchedAt >= mappingSetupWindow || (buy ? quote < stop : quote > stop)) return null
-  if (previous.plannedTarget !== undefined && (buy ? quote >= previous.plannedTarget : quote <= previous.plannedTarget)) return null
+  const miss = (reason: string): MappingSetup => ({
+    status: 'missed', zone: previous.zone, touchedAt: previous.touchedAt, endedAt: quoteAt, reason,
+  })
+  if (buy ? quote < stop : quote > stop) return null
+  if (now - previous.touchedAt >= mappingSetupWindow) {
+    return previous.status === 'confirmed' ? miss('Masa berlaku pemicu M1 berakhir.') : null
+  }
+  if (previous.plannedTarget !== undefined && (buy ? quote >= previous.plannedTarget : quote <= previous.plannedTarget)) return miss('Harga sudah mencapai target sebelum entry.')
   if (previous.status === 'confirmed') {
-    if (!allowEntry || !aligned || now - previous.confirmedAt >= 90_000) {
+    if (now >= previous.expiresAt) return miss('Masa berlaku pemicu M1 berakhir.')
+    if (buy ? quote > previous.entryBand.high : quote < previous.entryBand.low) return miss('Harga sudah melewati batas entry.')
+    if (!allowEntry || !aligned) {
       return { status: 'touched', zone: previous.zone, touchedAt: previous.touchedAt, plannedTarget: previous.plannedTarget, plannedSource: previous.plannedSource }
     }
     if (quoteAt <= previous.confirmedAt) return previous
@@ -65,18 +75,22 @@ export function advanceMappingSetup(
       return { status: 'touched', zone: previous.zone, touchedAt: previous.touchedAt, plannedTarget: previous.plannedTarget, plannedSource: previous.plannedSource }
     }
     if (buy ? quote >= previous.target || quote <= stop : quote <= previous.target || quote >= stop) return null
+    if (!withinMappingEntry(quote, previous.entryBand)) return previous
     return { ...previous, status: 'running', entry: quote, enteredAt: quoteAt }
   }
 
   if (!allowEntry || !aligned) return previous
   const trigger = mappingSetupTrigger(previous, m1, now, quote)
-  if (!trigger) return previous
+  if (!trigger || quoteAt < trigger.closedAt) return previous
 
   const target = previous.plannedTarget
   if (target === undefined || (buy ? quote >= target : quote <= target)) return previous
+  const entryBand = mappingEntryBand(buy, trigger.level, stop, target)
+  if (!entryBand || !withinMappingEntry(quote, entryBand)) return miss('Ruang ke target tidak cukup pada harga sekarang.')
   return {
     ...previous,
-    status: 'confirmed', stop, target,
+    status: 'confirmed', stop, target, entryBand,
+    expiresAt: Math.min(trigger.closedAt + mappingEntryValidity, previous.touchedAt + mappingSetupWindow),
     confirmedAt: Math.max(trigger.closedAt, quoteAt),
     triggerLevel: trigger.level,
     targetSource: previous.plannedSource!,
