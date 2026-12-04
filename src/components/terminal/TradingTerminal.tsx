@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
+import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
 import { MappingSetupLog } from '@/app/terminal/mapping/setup-log'
@@ -36,9 +37,9 @@ import { TerminalAiPanel } from './TerminalAiPanel'
 import { TerminalScopeAnalysis } from './TerminalScopeAnalysis'
 import { MacroComparisonChart, LintasAsetSection, InflasiSection, CotSection } from './MacroDeepDive'
 import { TerminalNewsAnalysis } from './TerminalNewsAnalysis'
-import { marketStructure, type Macd, type Boll, type Stoch, type Structure } from '@/lib/indicators'
+import { type Macd, type Boll, type Stoch, type Structure } from '@/lib/indicators'
 import {
-  TFS, clamp, terminalVolatility, adxLabel, computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, usMarketOpen,
+  TFS, clamp, terminalVolatility, adxLabel, computeTF, riskOnScore, scores, confluence, usMarketOpen,
   macroCandleImpact, macroCandleBlend,
   type TF, type Dir, type Candle, type Bias, type ReversalDir, type Reversal, type TFData, type CrossQuote, type RegimePhase,
 } from '@/lib/terminal-signal'
@@ -431,77 +432,6 @@ function ApiStatusRow({ label, sub, stat, ts, intervalMs, now }: { label: string
     </div>
   )
 }
-// Level swing intraday (pivot lokal) dari candle — untuk zona S/R yang DEKAT harga (scalping).
-// Swing high = high lebih tinggi dari `left` candle sebelum & `right` sesudahnya; swing low sebaliknya.
-function swingLevels(candles: Candle[], left = 3, right = 3, lookback = 70): { highs: number[]; lows: number[] } {
-  const c = candles.slice(-lookback)
-  const highs: number[] = [], lows: number[] = []
-  for (let i = left; i < c.length - right; i++) {
-    let isHigh = true, isLow = true
-    for (let j = i - left; j <= i + right; j++) {
-      if (j === i) continue
-      if (c[j].h >= c[i].h) isHigh = false
-      if (c[j].l <= c[i].l) isLow = false
-    }
-    if (isHigh) highs.push(c[i].h)
-    if (isLow) lows.push(c[i].l)
-  }
-  return { highs, lows }
-}
-// Replay closed candles so a reload does not reset the confirmed direction.
-function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boundary: number | null; brokenDirection: Dir } {
-  let direction: Dir = 'NETRAL'
-  let brokenDirection: Dir = 'NETRAL'
-  let boundary: number | null = null
-  let m15Count = 0
-  let candidate: Dir = 'NETRAL'
-  let candidateLevel: number | undefined
-  let previous: Candle | undefined
-
-  for (const bar of m5) {
-    const before = m15Count
-    while (m15Count < m15.length && m15[m15Count].t + BAR_MS.M15 <= bar.t + BAR_MS.M5) m15Count++
-    if (m15Count !== before) {
-      const history = m15.slice(0, m15Count)
-      const trend = marketStructure(history).label
-      candidate = trend === 'Uptrend' ? 'BULLISH' : trend === 'Downtrend' ? 'BEARISH' : 'NETRAL'
-      const swings = swingLevels(history)
-      candidateLevel = candidate === 'BULLISH' ? swings.lows.at(-1) : candidate === 'BEARISH' ? swings.highs.at(-1) : undefined
-    }
-    const prior = previous?.t === bar.t - BAR_MS.M5 ? previous : undefined
-    previous = bar
-    if (!prior) continue
-
-    if (direction !== 'NETRAL' && boundary !== null) {
-      const support = direction === 'BULLISH'
-      const protectedLevel = boundary
-      const breaks = (price: number) => support ? price < protectedLevel : price > protectedLevel
-      if (breaks(prior.c) && breaks(bar.c)) {
-        brokenDirection = direction
-        direction = 'NETRAL'
-        continue
-      }
-      if (candidate === direction && candidateLevel !== undefined && !breaks(bar.c)) {
-        const tighterBoundary: number = support ? Math.max(boundary, candidateLevel) : Math.min(boundary, candidateLevel)
-        if (support ? Math.min(prior.c, bar.c) > tighterBoundary : Math.max(prior.c, bar.c) < tighterBoundary) boundary = tighterBoundary
-      }
-      continue
-    }
-
-    if (candidate === 'NETRAL' || candidateLevel === undefined) continue
-    const entryBoundary: number = candidate === brokenDirection && boundary !== null ? boundary : candidateLevel
-    const bothOnSide = candidate === 'BULLISH'
-      ? Math.min(prior.c, bar.c) > entryBoundary
-      : Math.max(prior.c, bar.c) < entryBoundary
-    if (bothOnSide) {
-      direction = candidate
-      boundary = entryBoundary
-      brokenDirection = 'NETRAL'
-    }
-  }
-  return { direction, boundary, brokenDirection }
-}
-
 const dirColor = (l: string) => l === 'BULLISH' || l === 'Bullish' || l === 'bullish' ? 'text-emerald-400' : l === 'BEARISH' || l === 'Bearish' || l === 'bearish' ? 'text-red-400' : 'text-white/60'
 const dirBg = (l: string) => l === 'BULLISH' || l === 'Bullish' ? 'bg-emerald-500/15 text-emerald-400' : l === 'BEARISH' || l === 'Bearish' ? 'bg-red-500/15 text-red-400' : 'bg-white/10 text-white/60'
 
@@ -948,37 +878,17 @@ function terminalBias(tf: Record<TF, TFData>, macro: ReturnType<typeof useMacro>
   return scores(tf, macro, null, riskOnScore(cross, usMarketOpen(now)), usMarketOpen(now) ? cross.uup?.changePct ?? null : null)
 }
 
-function structureContext(feed: LiveXau, direction: Dir) {
-  const m15 = feed.tf.M15
-  const trendSide = (data: TFData) => ({ adx: data.adx, trendUp: data.plusDI >= data.minusDI })
-  const raw = regimeOf({
-    bbSqueeze: m15.boll.squeeze, adx: m15.adx, adxTrend: m15.adxTrend, trendUp: m15.plusDI >= m15.minusDI,
-    er: efficiencyRatio(m15.candles.map(bar => bar.c), 14), diSpread: Math.abs(m15.plusDI - m15.minusDI),
-    m5: trendSide(feed.tf.M5), h1: trendSide(feed.tf.H1),
-  })
-  const aligned = raw.dir.toUpperCase() === direction
-  const regime = raw.phase === 'trending' && !aligned ? { ...raw, phase: 'ranging' as const, dir: 'netral' as const,
-    label: 'Transisi', c: 'text-amber-400', desc: 'Dorongan indikator belum searah dengan struktur M15.' } : raw
-  const momentum = (feed.tf.M5.momentum + m15.momentum) / 2
-  const counter = direction === 'BULLISH' ? momentum < -15 : direction === 'BEARISH' && momentum > 15
-  const momentumLabel = momentum > 15 ? 'Bullish' : momentum < -15 ? 'Bearish' : 'Netral'
-  return { regime, momentum, momentumLabel: counter ? momentumLabel + ' · koreksi' : momentumLabel }
-}
-
-function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, news: boolean, phase?: RegimePhase, direction?: Dir) {
-  const m15 = feed.tf.M15
-  const regime = phase ?? structureContext(feed, direction ?? m15.bias.label).regime.phase
+function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, news: boolean, context: ReturnType<typeof scalpMarketContext>) {
   const fresh = !!feed.quoteTime && feed.quoteTime <= now + 5_000 && now - feed.quoteTime < 45_000 &&
-    feed.marketState !== 'closed' && (['M5', 'M15', 'H1'] as const).every(timeframe => {
-      const latest = feed.tf[timeframe].candles.at(-1)
-      return feed.tf[timeframe].candles.length >= 35 && !!latest && now - latest.t <= 2 * BAR_MS[timeframe] + 60_000
-    })
+    feed.marketState !== 'closed' && scalpCandlesFresh(feed.tf, now)
   return {
     ...scalpSetup({
-      m5, m1, now, price: feed.price, atr: feed.tf.M5.atr, direction: direction ?? m15.bias.label, regime,
+      m5, m1, now, price: feed.price, atr: feed.tf.M5.atr,
+      direction: context.bias.direction, regime: context.regime.phase,
       blocked: news ? 'News Guard aktif' : !fresh ? 'Feed belum segar' : undefined,
+      confirmation: context.confirmation,
     }),
-    fresh, regime,
+    fresh,
   }
 }
 
@@ -1008,32 +918,32 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
   const previousStage = useRef<string | null>(null)
   const [inspectedStep, setInspectedStep] = useState<number | null>(null)
   const [tracking, setTracking] = useState<MappingSetup | null>(null)
-  const closedM5 = live.data?.tf.M5.candles
-  const closedM15 = live.data?.tf.M15.candles
-  const bias = useMemo(() => confirmedScalpBias(closedM5 ?? [], closedM15 ?? []), [closedM5, closedM15])
+  const tf = live.data?.tf
+  const closedM15 = tf?.M15.candles
+  const context = useMemo(() => tf ? scalpMarketContext(tf) : null, [tf])
+  const direction = context?.bias.direction ?? 'NETRAL'
+  const structureFresh = !!tf && scalpCandlesFresh(tf, now, ['M15', 'H1'])
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
   const quote = live.data?.quoteTime
-  const setup = live.data
-    ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, undefined, bias.direction)
+  const setup = live.data && context
+    ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
     : null
   const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
-  const context = live.data ? structureContext(live.data, bias.direction) : null
-  const momentumAligned = context && (bias.direction === 'BULLISH' ? context.momentum > 15 : bias.direction === 'BEARISH' && context.momentum < -15)
-  const allowEntry = !!momentumAligned && !!setup?.fresh && setup.regime === 'trending' && !guard
+  const allowEntry = !!context && !context.confirmation && !!setup?.fresh && context.regime.phase === 'trending' && !guard
   const quotePrice = live.data?.price
   const location = setup?.fresh && quoteFresh && live.data && context
-    ? marketLocation(zones, live.data.price, live.data.tf.M5.atr, context.momentum, bias.direction)
+    ? marketLocation(zones, live.data.price, live.data.tf.M5.atr, context.momentum, direction)
     : null
   const fallbackLevels = useMemo(() => swingLevels(closedM15 ?? []), [closedM15])
 
   useEffect(() => {
     if (!quoteFresh || !quote || quotePrice === undefined) return
     setTracking(previous => advanceMappingSetup(previous, {
-      quote: quotePrice, quoteAt: quote, now, zones, m1: live.m1, direction: bias.direction, allowEntry, fallbackLevels,
+      quote: quotePrice, quoteAt: quote, now, zones, m1: live.m1, direction, allowEntry, fallbackLevels,
     }))
-  }, [quoteFresh, quote, quotePrice, now, zones, live.m1, bias.direction, allowEntry, fallbackLevels])
+  }, [quoteFresh, quote, quotePrice, now, zones, live.m1, direction, allowEntry, fallbackLevels])
 
-  const candidate = zones.find(item => item.kind === (bias.direction === 'BEARISH' ? 'supply' : bias.direction === 'BULLISH' ? 'demand' : null))
+  const candidate = zones.find(item => item.kind === (direction === 'BEARISH' ? 'supply' : direction === 'BULLISH' ? 'demand' : null))
   const zone = tracking?.zone ?? candidate
   const zoneKey = zone?.key
   const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
@@ -1060,8 +970,8 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
     playChime(tone, direction)
   }, [audibleStage, quoteFresh, setupAudio, tracking?.zone.kind])
   const waiting = guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
-    ? !allowEntry ? 'Zona tersentuh. Tunggu feed segar, regime trending dan momentum M5/M15 searah.' :
-      bias.direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
+    ? !allowEntry ? 'Zona tersentuh. ' + (setup?.fresh ? context?.confirmation ?? 'Tunggu regime M15 trending.' : 'Menunggu feed segar.') :
+      direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
         ? 'Zona tersentuh. Tunggu struktur M15 searah.' : 'Tunggu close M1 melewati candle sentuhan dan adanya target.'
     : tracking?.status === 'confirmed' ? 'Menunggu harga berikutnya untuk memulai simulasi.' :
       !setup?.fresh ? 'Menunggu feed segar.' : candidate ? 'Menunggu harga masuk ke zona terpilih.' : 'Menunggu zona searah struktur M15.'
@@ -1121,12 +1031,17 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
       {result ? (
         <>
           <div className="mt-4 grid grid-cols-[minmax(0,1.3fr)_1fr_1fr] items-center gap-2">
-            <span className={`break-words text-xl sm:text-3xl font-bold ${dirColor(bias.direction)}`}>{setup?.fresh ? bias.direction : 'Menunggu data segar'}</span>
+            <div><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
             <div className="border-l border-white/10 pl-2 text-xs text-white/60">Lintas aset<strong className="mt-1 block text-xl text-white">{Math.round(result.overall)}</strong></div>
             <div className="border-l border-white/10 pl-2 text-xs text-white/60">Keyakinan model<strong className="mt-1 block text-xl text-white">{result.confidence}%</strong></div>
           </div>
           <div className="mt-4 space-y-1.5 text-sm">
-            {[['Regime M15', context?.regime.label], ['Momentum M5 / M15', context?.momentumLabel]].map(([label,value]) =>
+            {[
+              ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
+              ['Regime M15', structureFresh ? context?.regime.label : 'Data tertunda'],
+              ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda'],
+              ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda'],
+            ].map(([label,value]) =>
               <div key={label} className="flex justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2"><span className="text-white/60">{label}</span><strong>{value}</strong></div>)}
           </div>
           <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
@@ -1219,9 +1134,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const pendingSig = useRef<{ label: string; since: number } | null>(null)
 
   const clock = useMemo(() => new Date(now).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }), [now])
-  const closedM5 = live.data?.tf.M5.candles
-  const closedM15 = live.data?.tf.M15.candles
-  const confirmedBias = useMemo(() => confirmedScalpBias(closedM5 ?? [], closedM15 ?? []), [closedM5, closedM15])
+  const tf = live.data?.tf
+  const marketContext = useMemo(() => tf ? scalpMarketContext(tf) : null, [tf])
   const session = sessionSummary([], now).find(row => row.status === 'berlangsung')?.name ?? 'Di luar sesi pantau'
 
   if (!live.data) return (
@@ -1381,7 +1295,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const dayPos = dayRange > 0 ? clamp((feed.price - feed.dayLow) / dayRange, 0, 1) : 0.5
   const bbSqueeze = feed.tf.M15.boll.squeeze
   const adxTrend = feed.tf.M15.adxTrend
-  const structure = structureContext(feed, confirmedBias.direction)
+  const structure = marketContext ?? scalpMarketContext(feed.tf)
+  const confirmedBias = structure.bias
   const regime = structure.regime
   // Notifikasi saat REGIME berubah (Ranging ⇄ Trending). Side-effect ditunda via setTimeout
   // agar tak setState saat render; ref di-update sinkron supaya hanya sekali per perubahan.
@@ -1419,7 +1334,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       }, 0)
     }
   }
-  const avgMomentum = structure.momentum
+  const m5Momentum = structure.momentum
 
   // ── Notifikasi MOMENTUM & SIGNAL METER ──
   // Ambang di sini harus sama persis dengan yang dipakai untuk menampilkan label,
@@ -1442,12 +1357,12 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     const dirOf = (l: string): ChimeDir => l === 'Bullish' || l === 'BULLISH' ? 'up' : l === 'Bearish' || l === 'BEARISH' ? 'down' : 'flat'
     const beep = soundOn
 
-    const momLabel = avgMomentum > 15 ? 'Bullish' : avgMomentum < -15 ? 'Bearish' : 'Netral'
+    const momLabel = m5Momentum > 15 ? 'Bullish' : m5Momentum < -15 ? 'Bearish' : 'Netral'
     notifyStable(momLabel, notifiedMom, pendingMom, l => {
-      toast[l === 'Netral' ? 'info' : l === 'Bullish' ? 'success' : 'error'](`Momentum → ${l} · skor ${avgMomentum >= 0 ? '+' : ''}${avgMomentum.toFixed(0)}`)
+      toast[l === 'Netral' ? 'info' : l === 'Bullish' ? 'success' : 'error'](`Momentum → ${l} · skor ${m5Momentum >= 0 ? '+' : ''}${m5Momentum.toFixed(0)}`)
       if (beep) playChime('momentum', dirOf(l))
       sendAlert('momentum', l, [
-        `Skor momentum: ${avgMomentum >= 0 ? '+' : ''}${avgMomentum.toFixed(0)} (RSI/MACD/Stoch, rata-rata M5+M15)`,
+        `Skor momentum: ${m5Momentum >= 0 ? '+' : ''}${m5Momentum.toFixed(0)} (RSI/MACD/Stoch, M5)`,
         `Regime saat ini: ${regime.label}`,
       ])
     })
@@ -1468,9 +1383,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     // trending (bukan ranging), dan momentum + signal meter menunjuk arah yang
     // SAMA. Saat ranging, momentum & signal mudah berbalik-balik — di situlah
     // sinyal paling sering menipu, jadi sengaja tidak dihitung sebagai peluang.
-    const momDir = avgMomentum > 15 ? 'BULLISH' : avgMomentum < -15 ? 'BEARISH' : null
+    const momDir = m5Momentum > 15 ? 'BULLISH' : m5Momentum < -15 ? 'BEARISH' : null
     const sigDir = sc.label === 'BULLISH' || sc.label === 'BEARISH' ? sc.label : null
-    const peluang = !marketStale && !guardEvent && regime.phase === 'trending' && momDir && sigDir && momDir === confirmedBias.direction && momDir === sigDir ? momDir : null
+    const peluang = !marketStale && scalpCandlesFresh(feed.tf, now) && !guardEvent && regime.phase === 'trending' && !structure.confirmation && momDir && sigDir && momDir === confirmedBias.direction && momDir === sigDir ? momDir : null
     // Kunci menyertakan arah: peluang bullish lalu bearish = dua alert berbeda,
     // tapi peluang bullish yang bertahan lama hanya sekali.
     const oppKey = peluang ?? 'none'
@@ -1484,7 +1399,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           if (beep) playChime('signal', peluang === 'BULLISH' ? 'up' : 'down')
           sendAlert('opportunity', `${peluang} (cari ${arah})`, [
             `Regime: ${regime.label} — pasar sedang trending, bukan menyamping`,
-            `Momentum: ${peluang} (skor ${avgMomentum >= 0 ? '+' : ''}${avgMomentum.toFixed(0)})`,
+            `Momentum: ${peluang} (skor ${m5Momentum >= 0 ? '+' : ''}${m5Momentum.toFixed(0)})`,
             `Signal Meter: ${sc.label} (skor ${sc.overall >= 0 ? '+' : ''}${sc.overall.toFixed(0)}, keyakinan ${sc.confidence}%)`,
             `Konfluensi TF: ${conf.bulls} bullish / ${conf.bears} bearish dari 3`,
             `Catatan: ini konfluensi indikator, bukan jaminan. Tetap tentukan SL sebelum entry.`,
@@ -1504,27 +1419,10 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   if (macro?.dollar && macro?.us10y) { const dUp = macro.dollar.value > macro.dollar.prior, yUp = macro.us10y.value > macro.us10y.prior; kLines.push(`Makro: dolar ${dUp ? 'menguat' : 'melemah'}, yield 10Y ${yUp ? 'naik' : 'turun'} → ${(!dUp && !yUp) ? 'mendukung emas' : (dUp && yUp) ? 'menekan emas' : 'campur'}.`) }
   if (cot) kLines.push(`COT: institusi ${cot.funds.net >= 0 ? 'net long' : 'net short'}, retail ${cot.retail.net >= 0 ? 'net long' : 'net short'}${cot.funds.net * cot.retail.net < 0 ? ' — berlawanan' : ''}.`)
   if (ai.data) kLines.push(`Analisa AI: ${ai.data.verdict} — ${ai.data.headline}`); else kLines.push('Jalankan "Analisa AI" untuk pandangan menyeluruh.')
-  const setup = setupFromFeed(feed, live.mappingCandles, live.m1, now, !!guardEvent, regime.phase, confirmedBias.direction)
-  const structureRows = [
-    { tf: 'M15', weight: 40, data: feed.tf.M15, duration: BAR_MS.M15 },
-    { tf: 'H1', weight: 20, data: feed.tf.H1, duration: BAR_MS.H1 },
-    { tf: 'M5', weight: 20, data: feed.tf.M5, duration: BAR_MS.M5 },
-  ].map(row => {
-    const last = row.data.candles.at(-1)
-    const fresh = !!last && now - (last.t + row.duration) < row.duration * 2
-    const direction = row.data.structure.label === 'Uptrend' ? 1 : row.data.structure.label === 'Downtrend' ? -1 : 0
-    return { ...row, fresh, points: fresh ? direction * row.weight : 0 }
-  })
-  const structureReady = !marketStale && structureRows.every(row => row.fresh)
-  const structureScore = structureRows.reduce((sum, row) => sum + row.points, 0)
-  const aligned = structureRows.filter(row => row.points * structureScore > 0).length
-  const opposed = structureRows.some(row => row.points * structureScore < 0)
+  const setup = setupFromFeed(feed, live.mappingCandles, live.m1, now, !!guardEvent, structure)
+  const structureReady = scalpCandlesFresh(feed.tf, now, ['M15', 'H1'])
   const dir = structureReady ? confirmedBias.direction : 'NETRAL'
-  const currentScoreDirection = Math.abs(structureScore) < 20 ? 'NETRAL' : structureScore > 0 ? 'BULLISH' : 'BEARISH'
-  const strength = currentScoreDirection === dir && Math.abs(structureScore) >= 45 && aligned >= 2 && !opposed ? ' kuat' : ''
-  const structureLabel = !structureReady ? 'Data struktur belum segar' : dir === 'NETRAL'
-    ? confirmedBias.brokenDirection === 'NETRAL' ? 'Netral' : 'Struktur batal · tunggu arah baru'
-    : `${dir === 'BULLISH' ? 'Bullish' : 'Bearish'}${strength}`
+  const structureLabel = structureReady ? structure.biasLabel : 'Data struktur belum segar'
 
   const latestM1 = live.m1.at(-1)
   const reactionBar = live.m1.filter(bar => bar.t <= now && now - bar.t < 60_000).at(-1)
@@ -1553,17 +1451,17 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       : 'Data M1 belum segar'
   const StructureOverview = (
     <div className="grid gap-3 lg:grid-cols-3">
-      <Panel title="Arah struktur" icon={GitBranch}>
+      <Panel title="Bias Struktur M15" icon={GitBranch}>
         <p className="text-xl font-bold text-white">{structureLabel}</p>
-        <p className="mt-1 text-xs text-white/60">Skor struktur terbaru {structureReady ? `${structureScore > 0 ? '+' : ''}${structureScore} / 80` : '—'} · candle tertutup</p>
+        <p className="mt-1 text-xs text-white/60">Candle M15 tertutup</p>
         {structureReady && confirmedBias.boundary !== null && <p className="mt-1 text-xs text-white/60">
           {dir === 'NETRAL' ? 'Level struktur yang ditembus' : 'Batas struktur M15'} · {f2(confirmedBias.boundary)}
         </p>}
         <div className="mt-3 space-y-1.5 text-xs text-white/75">
-          {structureRows.map(row => <div key={row.tf} className="flex justify-between gap-2">
-            <span>{row.tf} · {row.fresh ? ({ Uptrend: 'Naik', Downtrend: 'Turun', Sideways: 'Menyamping' })[row.data.structure.label] : 'Data tertunda'}</span>
-            <span className="tabular-nums">{row.fresh ? `${row.points > 0 ? '+' : ''}${row.points}` : '—'}</span>
-          </div>)}
+          <p>Konteks H1 · {structureReady ? structure.h1Label : 'Data tertunda'}</p>
+          <p>Regime M15 · {structureReady ? regime.label : 'Data tertunda'}</p>
+          <p>Momentum M15 · {structureReady ? structure.momentumM15Label : 'Data tertunda'}</p>
+          <p>Konfirmasi M5 · {setup.fresh ? structure.momentumLabel : 'Data tertunda'}</p>
         </div>
       </Panel>
       <Panel title="Reaksi harga" icon={Activity}>
@@ -1573,7 +1471,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
         <p className="mt-1 text-xs text-white/60">Regime M15 · {regime.label}</p>
       </Panel>
       <Panel title="Status setup" icon={Crosshair}>
-        <p className="text-xl font-bold text-white">{setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'}</p>
+        <p className="text-xl font-bold text-white">{setup.signaled ? 'Sinyal' : setup.ready ? 'Zona dipantau' : 'Pantau'}</p>
         <p className="mt-1 text-xs text-white/70">{setup.reason}</p>
         <ol className="mt-3 grid grid-cols-3 gap-2 text-xs" aria-label="Tahapan setup">
           {['Pantau', 'Siap', 'Sinyal'].map((step, index) => {
@@ -1590,7 +1488,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     ? Math.abs(feed.price - (setup.side === 'demand' ? setup.zone.low : setup.zone.high))
     : 0
   const spreadShare = spread > 0 && zoneInvalidationDistance > 0 ? spread / zoneInvalidationDistance : null
-  const kAction = `${setup.signaled ? 'Sinyal' : setup.ready ? 'Siap' : 'Pantau'} · ${setup.reason}` +
+  const kAction = `${setup.signaled ? 'Sinyal' : setup.ready ? 'Zona dipantau' : 'Pantau'} · ${setup.reason}` +
     (setup.zone ? ` · ${setup.side} M5 ${f2(setup.zone.low)}–${f2(setup.zone.high)}` : '')
   const kRisk = volLabel === 'Rendah' ? 'Volatilitas rendah — sinyal kurang reliabel, hindari over-trading.' : adx < 20 ? 'Tren lemah (ADX < 20) — pasar cenderung sideways, hati-hati whipsaw.' : !ai.data ? 'Jalankan Analisa AI & pantau rilis data ekonomi.' : 'Pantau rilis data ekonomi & pergerakan DXY/yield.'
 
@@ -1600,7 +1498,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
     tf: Object.fromEntries(TFS.map(t => { const d = feed.tf[t]; return [t, { bias: d.bias.label, rsi: Math.round(d.rsi), macd: d.macd.state, stoch: Math.round(d.stoch.k), struktur: d.structure.label, reversal: d.reversal.arah !== 'netral' ? `${d.reversal.arah} (${d.reversal.skor}/4 sinyal)` : null }] })),
     adx: +adx.toFixed(0), adxTrend, trendDir: trendUp ? 'naik' : 'turun', atrM15: +feed.tf.M15.atr.toFixed(2), vwapM15: +feed.tf.M15.vwap.toFixed(2),
     biasTFbesar: { H4: feed.htf.H4 ? { bias: feed.htf.H4.bias.label, rsi: Math.round(feed.htf.H4.rsi), struktur: feed.htf.H4.structure.label } : null, D1: feed.htf.D1 ? { bias: feed.htf.D1.bias.label, rsi: Math.round(feed.htf.D1.rsi), struktur: feed.htf.D1.structure.label } : null },
-    regime: regime.label, momentum: Math.round(avgMomentum), bbSqueeze, riskSentiment: riskOn < -0.1 ? 'risk-off' : riskOn > 0.1 ? 'risk-on' : 'netral',
+    regime: regime.label, momentum: Math.round(m5Momentum), bbSqueeze, riskSentiment: riskOn < -0.1 ? 'risk-off' : riskOn > 0.1 ? 'risk-on' : 'netral',
     // ATR7/ATR40 di M5 — ukuran KOMPRESI volatilitas. Dipakai penilai risiko
     // spike: pasar yang menyempit sebelum rilis cenderung melepas lebih keras.
     volRatio: +volRatio.toFixed(2),
@@ -2403,9 +2301,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             <span className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-lg font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase tracking-wider mt-0.5">yakin</span></span>
           </div>
           <div>
-            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">Bias Struktur Terkonfirmasi</p>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">Bias Struktur M15</p>
             <p className="text-2xl font-black leading-none" style={{ color: heroClr }}>{structureLabel}</p>
-            <p className="text-[10px] text-white/45 mt-1.5 tabular-nums">Skor {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · {meterZone(sc.overall).name}</p>
+            <p className="text-[10px] text-white/45 mt-1.5 tabular-nums">Skor lintas aset {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · {meterZone(sc.overall).name}</p>
           </div>
         </div>
         <div className="flex-1 min-w-0">
@@ -2441,8 +2339,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   )
   const InsightStrip = (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-      <StatTile icon={Signal} label="Regime Pasar" value={<span className={regime.c}>{regime.label}</span>} sub={regime.desc} tone="neutral" info="2 kondisi (Ranging · Trending) dari skor kekuatan tren M15 (Efficiency Ratio + ADX + spread DI), dengan histeresis anti-flip. Notifikasi + bunyi otomatis saat regime berubah." />
-      <StatTile icon={Zap} label="Momentum" value={<span className={avgMomentum > 15 ? 'text-emerald-400' : avgMomentum < -15 ? 'text-red-400' : 'text-white/70'}>{structure.momentumLabel}</span>} sub={`skor ${avgMomentum >= 0 ? '+' : ''}${avgMomentum.toFixed(0)} · RSI/MACD/Stoch`} tone={avgMomentum > 15 ? 'bull' : avgMomentum < -15 ? 'bear' : 'neutral'} info="Momentum M5 dan M15; koreksi menunjukkan dorongan berlawanan dengan struktur." />
+      <StatTile icon={Signal} label="Regime M15" value={!structureReady ? 'Data tertunda' : <span className={regime.c}>{regime.label}</span>} sub={regime.desc} tone="neutral" info="Kekuatan tren M15 dari Efficiency Ratio, ADX, dan spread DI. Transisi menandai arah tren yang belum dikonfirmasi struktur." />
+      <StatTile icon={Zap} label="Momentum M5" value={!setup.fresh ? 'Data tertunda' : <span className={m5Momentum > 15 ? 'text-emerald-400' : m5Momentum < -15 ? 'text-red-400' : 'text-white/70'}>{structure.momentumLabel}</span>} sub={`skor ${m5Momentum >= 0 ? '+' : ''}${m5Momentum.toFixed(0)} · RSI/MACD/Stoch`} tone={m5Momentum > 15 ? 'bull' : m5Momentum < -15 ? 'bear' : 'neutral'} info="Koreksi menunjukkan momentum M5 berlawanan dengan bias struktur M15." />
       <StatTile icon={ArrowUpDown} label="Posisi Range Hari Ini" value={`${(dayPos * 100).toFixed(0)}%`} sub={dayPos > 0.7 ? 'dekat high' : dayPos < 0.3 ? 'dekat low' : 'tengah range'} tone={dayPos > 0.7 ? 'bull' : dayPos < 0.3 ? 'bear' : 'neutral'} info={`Posisi harga di antara Low ${f2(feed.dayLow)} dan High ${f2(feed.dayHigh)} hari ini.`} />
       <StatTile icon={Scale} label="Sentimen Risiko" value={<span className={riskOn < -0.1 ? 'text-emerald-400' : riskOn > 0.1 ? 'text-red-400' : 'text-white/70'}>{!hasRiskData ? 'Data belum tersedia' : riskOn < -0.1 ? 'Risk-Off' : riskOn > 0.1 ? 'Risk-On' : 'Netral'}</span>} sub={!hasRiskData ? 'Menunggu data lintas aset' : riskOn < -0.1 ? 'pasar takut → bullish emas' : riskOn > 0.1 ? 'pasar berani → tekan emas' : 'seimbang'} tone={riskOn < -0.1 ? 'bull' : riskOn > 0.1 ? 'bear' : 'neutral'} info="Dari VIX, S&P500, Nasdaq, BTC. Risk-off (takut) biasanya mengangkat emas." />
     </div>

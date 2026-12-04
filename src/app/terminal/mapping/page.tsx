@@ -1,12 +1,12 @@
 'use client'
 
 import Link from 'next/link'
-import { Activity, ArrowLeft, Crosshair, Layers, TrendingUp } from 'lucide-react'
+import { ArrowLeft, Layers } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
-import { computeTF, efficiencyRatio, regimeOf, terminalVolatility } from '@/lib/terminal-signal'
+import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
 import { rankedZones, type Candle } from './zones'
@@ -29,17 +29,9 @@ function summarize(candles: Candle[], duration: number) {
     last.c - closed[closed.length - 15].c,
   ]
   const bullish = (comparisons.reduce((sum, value) => sum + (value > 0 ? 1 : value < 0 ? 0 : .5), 0) / comparisons.length) * 100
-  const regime = regimeOf({
-    bbSqueeze: technical.boll.squeeze, adx: technical.adx, adxTrend: technical.adxTrend,
-    trendUp: diSpread >= 0, er: efficiencyRatio(closed.map(bar => bar.c), 14),
-    diSpread: Math.abs(diSpread),
-  })
   const { label: volatility } = terminalVolatility(closed)
   return {
-    bias: technical.bias.label,
     trend: bullish >= 62.5 ? 'Naik' : bullish <= 37.5 ? 'Turun' : 'Datar',
-    regime: regime.phase === 'trending' ? 'Trending' : 'Ranging',
-    adx: technical.adx.toFixed(1),
     bullish, bearish: 100 - bullish, atr: technical.atr,
     volatility,
   }
@@ -125,11 +117,6 @@ export default function MappingPage() {
     .filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
   const selectedZone = visible.find(zone => zone.key === selected)
   const distance = (low: number, high: number) => last ? Math.max(low - last.c, last.c - high, 0) : 0
-  const cards = [
-    { label: 'Bias M5', value: market?.bias, icon: Crosshair, tone: market?.bias === 'BULLISH' ? 'text-emerald-400' : market?.bias === 'BEARISH' ? 'text-red-400' : 'text-white' },
-    { label: 'Tren M5', value: market?.trend, icon: TrendingUp, tone: market?.trend === 'Naik' ? 'text-emerald-400' : market?.trend === 'Turun' ? 'text-red-400' : 'text-white', detail: market && `ADX ${market.adx}` },
-    { label: 'Regime M5', value: market?.regime, icon: Activity, tone: market?.regime === 'Ranging' ? 'text-amber-300' : 'text-primary' },
-  ]
 
   return (
     <main className="min-h-screen bg-[#060a09] text-white">
@@ -161,16 +148,7 @@ export default function MappingPage() {
         )}
         {last && (
           <>
-            <div className="grid grid-cols-3 gap-2 sm:gap-3">
-              {cards.map(({ label, value, icon: Icon, tone, detail }) => (
-                <div key={label} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3 sm:p-4">
-                  <div className="flex items-center gap-1.5 text-xs text-white/55"><Icon size={14} className={tone} />{label}</div>
-                  <div className={`mt-2 text-sm font-bold sm:text-xl ${tone}`}>{value ?? '—'}</div>
-                  {detail && <p className="mt-1 text-xs tabular-nums text-white/50">{detail}</p>}
-                </div>
-              ))}
-            </div>
-            <section className="space-y-2" aria-label="Tren lintas timeframe">
+            <section className="space-y-2" aria-label="Indikator lintas timeframe">
               <div className="grid gap-2 sm:grid-cols-3">
                 {[{ tf: 'M5', value: market }, ...higher].map(({ tf, value }) => (
                   <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
@@ -185,7 +163,7 @@ export default function MappingPage() {
                   </div>
                 ))}
               </div>
-              <p className="text-xs text-white/50">Skor arah dari EMA, DI, RSI, dan momentum candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
+              <p className="text-xs text-white/50">Skor indikator dari EMA, DI, RSI, dan perubahan harga candle tertutup. Volatilitas membandingkan ATR 7 dengan ATR 40.</p>
             </section>
             <div id="mapping-chart" className="grid scroll-mt-24 items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
               <MappingChart target={activeTarget} candles={candles} zones={visible} selectedKey={selectedZone?.key} />

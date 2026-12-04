@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
+import { scalpCandlesFresh, scalpMarketContext } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
@@ -153,12 +154,12 @@ export async function GET(req: Request) {
     let mappingVisits = prev.mappingVisits ?? []
     let mappingSignalAt = prev.mappingSignalAt
     if (mappingEnabled && quote?.timestamp && quote.timestamp <= now + 5_000 && now - quote.timestamp < 45_000 && quote.marketState !== 'closed') {
-      const latestM5 = tf.M5.candles.at(-1)
-      const latestM15 = tf.M15.candles.at(-1)
-      const contextFresh = !!latestM5 && !!latestM15 &&
-        now - latestM5.t <= 660_000 && now - latestM15.t <= 1_860_000
-      const input = { m5, m1: [] as typeof m5, now, price, atr: tf.M5.atr, direction: tf.M15.bias.label, regime: regime.phase,
-        blocked: contextFresh ? undefined : 'Feed belum segar' }
+      const context = scalpMarketContext(tf)
+      const input = {
+        m5, m1: [] as typeof m5, now, price, atr: tf.M5.atr, direction: context.bias.direction,
+        regime: context.regime.phase, confirmation: context.confirmation,
+        blocked: scalpCandlesFresh(tf, now) ? undefined : 'Feed belum segar',
+      }
       const watch = scalpSetup(input)
       const zone = watch.zone
       const id = zone ? `${zone.kind}:${m5[zone.index]?.t}` : ''

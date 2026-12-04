@@ -3,9 +3,9 @@ import { mapZones, type Candle } from '@/app/terminal/mapping/zones'
 const minute = 60_000
 export function scalpSetup(input: {
   m5: Candle[]; m1: Candle[]; now: number; price: number; atr: number
-  direction: string; regime: string; blocked?: string
+  direction: string; regime: string; blocked?: string; confirmation?: string
 }) {
-  const { m5, m1, now, price, atr, direction, regime, blocked } = input
+  const { m5, m1, now, price, atr, direction, regime, blocked, confirmation } = input
   const side = direction === 'BULLISH' ? 'demand' : direction === 'BEARISH' ? 'supply' : null
   const limit = Math.max(.5, atr * .25)
   const zones = side ? mapZones(m5, now).flatMap(zone => {
@@ -25,11 +25,11 @@ export function scalpSetup(input: {
   const crossed = !!(trigger && previous && consecutive && context.length === 3 &&
     (side === 'demand' ? previous.c <= level && trigger.c > level : previous.c >= level && trigger.c < level))
   const ready = !!zone && zone.distance <= limit && regime === 'trending'
-  const signaled = ready && fresh && crossed && !blocked
+  const signaled = ready && fresh && crossed && !blocked && !confirmation
   return {
     zone, side, ready: ready && !blocked, signaled, triggerAt: signaled ? trigger?.t : undefined,
     reason: blocked ?? (!side ? 'Bias M15 netral' : regime !== 'trending' ? 'Regime M15 belum trending' :
-      !zone ? 'Zona M5 searah belum tersedia' : !ready ? 'Harga masih di luar jarak pantau' :
-      !fresh || !consecutive ? 'Data M1 belum segar atau tidak berurutan' : !crossed ? 'Menunggu candle M1 tutup melewati range sebelum sentuhan' : 'Pemicu M1 terkonfirmasi'),
+      !zone ? 'Zona M5 searah belum tersedia' : !ready ? 'Harga masih di luar jarak pantau' : confirmation ?? (
+      !fresh || !consecutive ? 'Data M1 belum segar atau tidak berurutan' : !crossed ? 'Menunggu candle M1 tutup melewati range sebelum sentuhan' : 'Pemicu M1 terkonfirmasi')),
   }
 }

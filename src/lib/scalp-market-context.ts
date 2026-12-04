@@ -1,0 +1,133 @@
+import { marketStructure } from './indicators'
+import { efficiencyRatio, regimeOf, type Candle, type Dir, type TF, type TFData } from './terminal-signal'
+
+const DURATION: Record<TF, number> = { M5: 300_000, M15: 900_000, H1: 3_600_000 }
+
+// Level swing intraday (pivot lokal) dari candle — untuk zona S/R yang DEKAT harga (scalping).
+// Swing high = high lebih tinggi dari `left` candle sebelum & `right` sesudahnya; swing low sebaliknya.
+export function swingLevels(candles: Candle[], left = 3, right = 3, lookback = 70): { highs: number[]; lows: number[] } {
+  const c = candles.slice(-lookback)
+  const highs: number[] = [], lows: number[] = []
+  for (let i = left; i < c.length - right; i++) {
+    let isHigh = true, isLow = true
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue
+      if (c[j].h >= c[i].h) isHigh = false
+      if (c[j].l <= c[i].l) isLow = false
+    }
+    if (isHigh) highs.push(c[i].h)
+    if (isLow) lows.push(c[i].l)
+  }
+  return { highs, lows }
+}
+// Replay closed candles so a reload does not reset the confirmed direction.
+function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boundary: number | null; brokenDirection: Dir } {
+  let direction: Dir = 'NETRAL'
+  let brokenDirection: Dir = 'NETRAL'
+  let boundary: number | null = null
+  let m15Count = 0
+  let candidate: Dir = 'NETRAL'
+  let candidateLevel: number | undefined
+  let previous: Candle | undefined
+  let brokenCandidate: { direction: Dir; level: number | undefined } | undefined
+
+  for (const bar of m5) {
+    const before = m15Count
+    while (m15Count < m15.length && m15[m15Count].t + DURATION.M15 <= bar.t + DURATION.M5) m15Count++
+    if (m15Count !== before) {
+      const history = m15.slice(0, m15Count)
+      const trend = marketStructure(history).label
+      candidate = trend === 'Uptrend' ? 'BULLISH' : trend === 'Downtrend' ? 'BEARISH' : 'NETRAL'
+      const swings = swingLevels(history)
+      candidateLevel = candidate === 'BULLISH' ? swings.lows.at(-1) : candidate === 'BEARISH' ? swings.highs.at(-1) : undefined
+    }
+    const prior = previous?.t === bar.t - DURATION.M5 ? previous : undefined
+    previous = bar
+    if (!prior) continue
+
+    if (direction !== 'NETRAL' && boundary !== null) {
+      const support = direction === 'BULLISH'
+      const protectedLevel = boundary
+      const breaks = (price: number) => support ? price < protectedLevel : price > protectedLevel
+      if (breaks(prior.c) && breaks(bar.c)) {
+        brokenDirection = direction
+        brokenCandidate = candidate === direction ? { direction, level: candidateLevel } : undefined
+        direction = 'NETRAL'
+        continue
+      }
+      if (candidate === direction && candidateLevel !== undefined && !breaks(bar.c)) {
+        const tighterBoundary: number = support ? Math.max(boundary, candidateLevel) : Math.min(boundary, candidateLevel)
+        if (support ? Math.min(prior.c, bar.c) > tighterBoundary : Math.max(prior.c, bar.c) < tighterBoundary) boundary = tighterBoundary
+      }
+      continue
+    }
+
+    if (candidate === 'NETRAL' || candidateLevel === undefined) continue
+    if (candidate === brokenCandidate?.direction && candidateLevel === brokenCandidate.level) continue
+    const entryBoundary = candidateLevel
+    const bothOnSide = candidate === 'BULLISH'
+      ? Math.min(prior.c, bar.c) > entryBoundary
+      : Math.max(prior.c, bar.c) < entryBoundary
+    if (bothOnSide) {
+      direction = candidate
+      boundary = entryBoundary
+      brokenDirection = 'NETRAL'
+      brokenCandidate = undefined
+    }
+  }
+  return { direction, boundary, brokenDirection }
+}
+
+function structureDirection(frame: TFData): Dir {
+  return frame.structure.label === 'Uptrend' ? 'BULLISH' :
+    frame.structure.label === 'Downtrend' ? 'BEARISH' : 'NETRAL'
+}
+
+function momentumDirection(score: number): Dir {
+  return score > 15 ? 'BULLISH' : score < -15 ? 'BEARISH' : 'NETRAL'
+}
+
+const labels = { BULLISH: 'Bullish', BEARISH: 'Bearish', NETRAL: 'Netral' }
+
+export function scalpMarketContext(tf: Record<TF, TFData>) {
+  const { M5: m5, M15: m15, H1: h1 } = tf
+  const bias = confirmedScalpBias(m5.candles, m15.candles)
+  const h1Direction = structureDirection(h1)
+  const opposed = bias.direction !== 'NETRAL' && h1Direction !== 'NETRAL' && h1Direction !== bias.direction
+  const h1Label = labels[h1Direction] + (opposed ? ' · Berlawanan' :
+    h1Direction !== 'NETRAL' && h1Direction === bias.direction ? ' · Searah' : '')
+  const biasLabel = bias.direction === 'NETRAL' && bias.brokenDirection !== 'NETRAL'
+    ? 'Transisi · Struktur batal' : labels[bias.direction]
+
+  const rawRegime = regimeOf({
+    bbSqueeze: m15.boll.squeeze,
+    adx: m15.adx,
+    adxTrend: m15.adxTrend,
+    trendUp: m15.plusDI >= m15.minusDI,
+    er: efficiencyRatio(m15.candles.map(bar => bar.c), 14),
+    diSpread: Math.abs(m15.plusDI - m15.minusDI),
+  })
+  const regime = bias.brokenDirection !== 'NETRAL' ||
+    (rawRegime.phase === 'trending' && rawRegime.dir.toUpperCase() !== bias.direction)
+    ? { ...rawRegime, phase: 'ranging' as const, dir: 'netral' as const, label: 'Transisi',
+        c: 'text-amber-400', desc: 'Arah tren M15 belum terkonfirmasi oleh struktur.' }
+    : rawRegime
+
+  const m5Direction = momentumDirection(m5.momentum)
+  const correction = bias.direction !== 'NETRAL' && m5Direction !== 'NETRAL' && m5Direction !== bias.direction
+  const confirmation = opposed ? 'Konteks H1 berlawanan dengan struktur M15' :
+    m5Direction === 'NETRAL' || m5Direction !== bias.direction ? 'Menunggu momentum M5 searah struktur M15' : undefined
+
+  return { bias, biasLabel, h1Label, regime, confirmation, momentum: m5.momentum,
+    momentumLabel: labels[m5Direction] + (correction ? ' · Koreksi' : ''),
+    momentumM15Label: labels[momentumDirection(m15.momentum)] }
+}
+
+export function scalpCandlesFresh(tf: Record<TF, TFData>, now: number, frames: TF[] = ['M5', 'M15', 'H1']) {
+  return frames.every(frame => {
+    const { candles } = tf[frame]
+    const latest = candles.at(-1)
+    return candles.length >= 35 && !!latest && latest.t + DURATION[frame] <= now &&
+      now - latest.t <= 2 * DURATION[frame] + 60_000
+  })
+}
