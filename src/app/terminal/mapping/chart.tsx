@@ -1,7 +1,8 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import { ColorType, createChart, type AutoscaleInfoProvider, type CandlestickData, type TickMarkType, type Time, type UTCTimestamp } from 'lightweight-charts'
+import { ColorType, createChart, LineStyle, type AutoscaleInfoProvider, type CandlestickData, type TickMarkType, type Time, type UTCTimestamp } from 'lightweight-charts'
+import type { SidewaysRange } from '@/lib/mapping-sideways'
 import { type Candle, type RankedZone } from './zones'
 
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
@@ -9,12 +10,13 @@ const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', 
 const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-export function MappingChart({ timeframe, target, candles, zones, selectedKey }: { timeframe: string; target: number | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string }) {
+export function MappingChart({ timeframe, target, candles, zones, selectedKey, range }: { timeframe: string; target: number | null; range: SidewaysRange | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string }) {
   const host = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
   const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
   const plotted = useRef<CandlestickData[]>([])
+  const rangeRef = useRef<SidewaysRange | null>(null)
   const selection = useRef<RankedZone | undefined>(undefined)
   const zoneRef = useRef<{ time: UTCTimestamp; label: string; high: number; low: number; rbs: boolean; supply: boolean; selected: boolean; priority: boolean }[]>([])
 
@@ -35,11 +37,12 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey }:
       upColor: '#34d399', wickUpColor: '#34d399', downColor: '#f87171', wickDownColor: '#f87171',
       autoscaleInfoProvider: ((original) => {
         const info = original()
+        if (!info) return info
         const zone = selection.current
-        if (!info || !zone) return info
+        const bounds = rangeRef.current
         return { ...info, priceRange: {
-          minValue: Math.min(info.priceRange.minValue, zone.low),
-          maxValue: Math.max(info.priceRange.maxValue, zone.high),
+          minValue: Math.min(info.priceRange.minValue, zone?.low ?? Infinity, bounds?.low ?? Infinity),
+          maxValue: Math.max(info.priceRange.maxValue, zone?.high ?? -Infinity, bounds?.high ?? -Infinity),
         } }
       }) satisfies AutoscaleInfoProvider,
       borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .01 },
@@ -131,6 +134,24 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey }:
     const line = series.createPriceLine({ price: target, color: '#fbbf24', lineWidth: 2, lineStyle: 2, title: 'TP' })
     return () => { if (seriesRef.current === series) series.removePriceLine(line) }
   }, [target])
+
+  const rangeLow = range?.low
+  const rangeHigh = range?.high
+  useEffect(() => {
+    const series = seriesRef.current
+    if (!series || rangeLow === undefined || rangeHigh === undefined) return
+    rangeRef.current = { low: rangeLow, high: rangeHigh }
+    const options = { color: '#7dd3fc', lineWidth: 1 as const, lineStyle: LineStyle.Dashed }
+    const low = series.createPriceLine({ ...options, price: rangeLow, title: 'Bawah M15' })
+    const high = series.createPriceLine({ ...options, price: rangeHigh, title: 'Atas M15' })
+    chartRef.current?.priceScale('right').applyOptions({ autoScale: true })
+    return () => {
+      rangeRef.current = null
+      if (seriesRef.current !== series) return
+      series.removePriceLine(low)
+      series.removePriceLine(high)
+    }
+  }, [rangeLow, rangeHigh])
 
   return (
     <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0b1110]">

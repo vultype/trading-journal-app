@@ -1,3 +1,4 @@
+import { mappingSideways } from './mapping-sideways'
 import { marketStructure } from './indicators'
 import { efficiencyRatio, regimeOf, type Candle, type Dir, type TF, type TFData } from './terminal-signal'
 
@@ -118,7 +119,7 @@ export function scalpMarketContext(tf: Record<TF, TFData>) {
   const confirmation = opposed ? 'Konteks H1 berlawanan dengan struktur M15' :
     m5Direction === 'NETRAL' || m5Direction !== bias.direction ? 'Menunggu momentum M5 searah struktur M15' : undefined
 
-  return { bias, biasLabel, h1Label, regime, confirmation, momentum: m5.momentum,
+  return { bias, biasLabel, h1Label, regime, sideways: mappingSideways(m15, regime.phase), confirmation, momentum: m5.momentum,
     momentumLabel: labels[m5Direction] + (correction ? ' · Koreksi' : ''),
     momentumM15Label: labels[momentumDirection(m15.momentum)] }
 }

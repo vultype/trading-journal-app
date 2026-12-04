@@ -131,7 +131,7 @@ async function notifyMapping(
     const pending = [...(previous?.pending ?? []), ...events].filter(event =>
       event.stage !== 'entry' || (event.expiresAt !== undefined && now < event.expiresAt &&
         !!event.band && withinMappingEntry(price, event.band) && !!freshQuote &&
-        !guard.active && context?.regime.phase === 'trending' && !context.confirmation &&
+        !guard.active && context?.regime.phase === 'trending' && !context.sideways.hold && !context.confirmation &&
         context.bias.direction === (event.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH') &&
         setups.some(setup => setup.zone.key === event.zone.key && setup.entryAt === event.at)),
     )

@@ -8,6 +8,7 @@ import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
 import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
+import type { SidewaysRange } from '@/lib/mapping-sideways'
 import { MappingChart } from './chart'
 import { rankedZones, type Candle } from './zones'
 
@@ -45,6 +46,8 @@ export default function MappingPage() {
   const router = useRouter()
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
+  const [range, setRange] = useState<SidewaysRange | null>(null)
+  const [showRange, setShowRange] = useState(false)
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
   const [filter, setFilter] = useState<'nearest' | 'all' | 'base' | 'flip'>('nearest')
@@ -149,7 +152,13 @@ export default function MappingPage() {
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <MappingOverallBias zones={zones} onTarget={setActiveTarget} onFocusZone={(key) => {
+        <MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} showRange={showRange} onToggleRange={() => {
+          setShowRange(!showRange)
+          if (!showRange) {
+            setChartTimeframe('M15')
+            document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }
+        }} onFocusZone={(key) => {
           setFilter('all')
           setSelected(key)
           const zone = zones.find(zone => zone.key === key)
@@ -198,7 +207,7 @@ export default function MappingPage() {
               </div>
             </div>
             {chartCandles.length > 0 ? (
-              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
+              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={showRange ? range : null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
             ) : <p role="status" className="grid min-h-[430px] place-items-center rounded-xl border border-white/10 text-sm text-white/65">
               {errors[chartTimeframe] ? `Candle ${chartTimeframe} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTimeframe}…`}
             </p>}

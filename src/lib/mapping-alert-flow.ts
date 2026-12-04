@@ -94,7 +94,7 @@ export function advanceMappingAlerts(previous: Setup[], input: Input) {
     }
     if (now - touchedAt >= mappingSetupWindow) {
       const reason = !context ? 'Data struktur belum segar.' : !aligned ? alignmentReason :
-        guard ? 'News Guard masih aktif.' : context.regime.phase !== 'trending' ? 'Regime M15 belum trending.' :
+        guard ? 'News Guard masih aktif.' : context.sideways.hold ? context.sideways.detail : context.regime.phase !== 'trending' ? 'Regime M15 belum trending.' :
         setup.plannedTarget === undefined ? 'Target harga belum tersedia.' : !liveQuote ? 'Quote terbaru belum tersedia.' :
         'Pemicu M1 belum terkonfirmasi.'
       fail('Batas pantau 5 menit habis. ' + reason)
@@ -111,7 +111,7 @@ export function advanceMappingAlerts(previous: Setup[], input: Input) {
       const touchPrice = Math.max(zone.low, Math.min(price, zone.high))
       Object.assign(next, planTarget(zone, touchPrice, zones, fallbackLevels))
     }
-    if (aligned && liveQuote && !guard && context.regime.phase === 'trending' && next.plannedTarget !== undefined) {
+    if (aligned && liveQuote && !guard && !context.sideways.hold && context.regime.phase === 'trending' && next.plannedTarget !== undefined) {
       const trigger = mappingSetupTrigger(next, m1, now, price)
       const validPrice = buy ? price > stop && price < next.plannedTarget : price < stop && price > next.plannedTarget
       if (trigger && observedAt >= trigger.closedAt && validPrice) {

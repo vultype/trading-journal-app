@@ -24,6 +24,7 @@ import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
+import type { SidewaysRange } from '@/lib/mapping-sideways'
 import { mappingCost, mappingEntryRR, withinMappingEntry } from '@/lib/mapping-entry'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
@@ -899,7 +900,10 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
+export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onToggleRange, showRange }: {
+  onRange: (range: SidewaysRange | null) => void
+  onToggleRange: () => void
+  showRange: boolean
   onTarget: (price: number | null) => void
   zones: RankedZone[]
   onFocusZone: (key: string) => void
@@ -923,12 +927,15 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
   const direction = context?.bias.direction ?? 'NETRAL'
   const structureFresh = !!tf && scalpCandlesFresh(tf, now, ['M15', 'H1'])
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
+  const sideways = structureFresh ? context?.sideways : undefined
+  const sidewaysRange = sideways?.range ?? null
+  useEffect(() => { onRange(sidewaysRange) }, [onRange, sidewaysRange])
   const quote = live.data?.quoteTime
   const setup = live.data && context
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
     : null
   const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
-  const allowEntry = !!context && !context.confirmation && !!setup?.fresh && context.regime.phase === 'trending' && !guard
+  const allowEntry = !!context && !context.confirmation && !!setup?.fresh && context.regime.phase === 'trending' && !context.sideways.hold && !guard
   const quotePrice = live.data?.price
   const location = setup?.fresh && quoteFresh && live.data && context
     ? marketLocation(zones, live.data.price, live.data.tf.M5.atr, context.momentum, direction)
@@ -982,6 +989,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
     withinMappingEntry(quotePrice, entryPlan.entryBand)
   const entryChecks = [
     { title: 'Data harga dan struktur', ready: dataReady, waiting: 'Menunggu data segar' },
+    { title: 'Sideways M15', ready: !!sideways && !sideways.hold, waiting: sideways?.label ?? 'Menunggu data M15' },
     { title: 'Sentuhan zona', ready: !!tracking && !finished, waiting: 'Menunggu sentuhan' },
     { title: 'Arah M15 / H1 dan M5', ready: alignmentReady, waiting: alignmentReason },
     { title: 'Regime dan News Guard', ready: dataReady && context?.regime.phase === 'trending' && !guard, waiting: guard ? 'News Guard aktif' : 'Menunggu M15 trending' },
@@ -1041,6 +1049,23 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
             </div>
           </div>}
         </div>
+        <section aria-labelledby="mapping-sideways-title" className={`mt-4 rounded-xl border p-4 ${sideways?.hold ? 'border-amber-400/30 bg-amber-400/5' : 'border-white/10 bg-black/20'}`}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 id="mapping-sideways-title" className="text-sm font-semibold">Sideways M15</h3>
+            <span className={`rounded-md px-2 py-1 text-xs font-semibold ${sideways?.hold ? 'bg-amber-400/10 text-amber-300' : 'bg-white/5 text-white/75'}`}>
+              {sideways?.hold ? 'Tahan entry' : sideways?.label ?? 'Menunggu data'}
+            </span>
+          </div>
+          {sideways && <p className="mt-2 text-sm text-white/80"><strong>{sideways.hold ? sideways.label + ' · ' : ''}</strong>{sideways.detail}</p>}
+          {sidewaysRange && <dl className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="rounded-md bg-white/5 p-2"><dt className="text-white/60">Batas bawah</dt><dd className="mt-1 font-bold text-sky-200">{f2(sidewaysRange.low)}</dd></div>
+            <div className="rounded-md bg-white/5 p-2"><dt className="text-white/60">Batas atas</dt><dd className="mt-1 font-bold text-sky-200">{f2(sidewaysRange.high)}</dd></div>
+          </dl>}
+          {sidewaysRange && <button type="button" aria-pressed={showRange} onClick={onToggleRange}
+            className="mt-3 rounded-lg border border-sky-400/25 px-3 py-1.5 text-xs font-semibold text-sky-200 hover:bg-sky-400/10 focus-visible:outline-2 focus-visible:outline-sky-400">
+            {showRange ? 'Sembunyikan batas range' : 'Lihat batas range di chart ↗'}
+          </button>}
+        </section>
         <section aria-label="Validasi entry" className="mt-4 space-y-3 rounded-xl border border-white/10 bg-black/20 p-4">
           <h3 className="text-sm font-semibold">Validasi Entry</h3>
           <ul className="space-y-2 text-xs">
