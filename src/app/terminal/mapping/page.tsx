@@ -8,7 +8,6 @@ import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
 import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
-import type { SidewaysRange } from '@/lib/mapping-sideways'
 import { MappingChart } from './chart'
 import styles from './mapping.module.css'
 import { rankedZones, type Candle } from './zones'
@@ -79,9 +78,7 @@ export default function MappingPage() {
   const router = useRouter()
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
-  const [range, setRange] = useState<SidewaysRange | null>(null)
   const [sidewaysHold, setSidewaysHold] = useState<boolean | null>(null)
-  const [showRange, setShowRange] = useState(false)
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
   const [filter, setFilter] = useState<'nearest' | 'all' | 'base' | 'flip'>('nearest')
@@ -194,7 +191,7 @@ export default function MappingPage() {
         <nav aria-label="Navigasi Mapping" className="flex flex-wrap items-center gap-2">
           {([
             ['#mapping-setup', 'Setup', Activity],
-            ['#mapping-sideways', 'Sideways', Waves],
+            ['#mapping-regime', 'Regime', Waves],
             ['#mapping-fomo', 'FOMO', Flame],
             ['#mapping-chart', 'Chart', CandlestickChart],
             ['#mapping-zones', 'Zona', Layers],
@@ -205,13 +202,7 @@ export default function MappingPage() {
         </nav>
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} onSidewaysHold={setSidewaysHold} showRange={showRange} onToggleRange={() => {
-          setShowRange(!showRange)
-          if (!showRange) {
-            setChartTimeframe('M15')
-            document.getElementById('mapping-chart')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
-          }
-        }} onFocusZone={(key) => {
+        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} regimeCandles={feeds.M15 ?? emptyCandles} onSidewaysHold={setSidewaysHold} onFocusZone={(key) => {
           setFilter('all')
           setSelected(key)
           const zone = zones.find(zone => zone.key === key)
@@ -231,14 +222,14 @@ export default function MappingPage() {
           <details className={`group rounded-2xl ${styles.panel} ${styles.disclosure}`}>
             <summary className={`${styles.control} flex min-h-12 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
               <span className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="flex items-center gap-2"><Radio size={15} aria-hidden="true" className={styles.marketAccent} /> Indikator lintas timeframe</span>
-                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${styles.marketBadge}`}>{sidewaysHold ? 'Sideways / transisi' : topDown.label}</span>
+                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${styles.marketBadge}`}>{sidewaysHold ? 'Sideways M15' : topDown.label}</span>
               </span>
               <ChevronDown size={16} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
             </summary>
             <div className={`space-y-3 border-t border-white/10 p-4 ${styles.disclosureBody}`}>
             <div className={`rounded-xl border p-3 ${styles.marketBadge}`}>
               <h3 className="text-sm font-semibold">Kesimpulan top-down · {topDown.label}</h3>
-              <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Filter Sideways M15 sedang menahan entry.' : ''}</p>
+              <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Regime M15 saat ini sideways.' : ''}</p>
             </div>
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
               {([
@@ -279,7 +270,7 @@ export default function MappingPage() {
               </div>
             </div>
             {chartCandles.length > 0 ? (
-              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={showRange ? range : null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
+              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
             ) : <p role="status" className="grid min-h-[430px] place-items-center rounded-xl border border-white/10 text-sm text-white/65">
               {errors[chartTimeframe] ? `Candle ${chartTimeframe} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTimeframe}…`}
             </p>}

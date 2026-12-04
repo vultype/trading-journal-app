@@ -21,11 +21,11 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
-import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
+import { m15MarketRegime, scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
-import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
+import { mapZones, marketLocation, type Candle as MappingCandle, type RankedZone } from '@/app/terminal/mapping/zones'
 import mappingStyles from '@/app/terminal/mapping/mapping.module.css'
-import type { SidewaysRange } from '@/lib/mapping-sideways'
+import { MappingChart } from '@/app/terminal/mapping/chart'
 import { mappingCost, mappingEntryRR, withinMappingEntry } from '@/lib/mapping-entry'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
@@ -901,11 +901,11 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onToggleRange, showRange, onSidewaysHold }: {
-  onRange: (range: SidewaysRange | null) => void
+const emptyRegimeZones: RankedZone[] = []
+
+export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles, onSidewaysHold }: {
+  regimeCandles: MappingCandle[]
   onSidewaysHold: (hold: boolean | null) => void
-  onToggleRange: () => void
-  showRange: boolean
   onTarget: (price: number | null) => void
   zones: RankedZone[]
   onFocusZone: (key: string) => void
@@ -930,9 +930,16 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
   const structureFresh = !!tf && scalpCandlesFresh(tf, now, ['M15', 'H1'])
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
   const sideways = structureFresh ? context?.sideways : undefined
-  const sidewaysRange = sideways?.range ?? null
-  useEffect(() => { onRange(sidewaysRange) }, [onRange, sidewaysRange])
-  const sidewaysHold = sideways?.hold ?? null
+  const m15Close = now - now % BAR_MS.M15
+  const regimeFrame = useMemo(() => computeTF(regimeCandles.map(bar => ({ ...bar, v: 1 })), BAR_MS.M15, m15Close), [regimeCandles, m15Close])
+  const marketRegime = useMemo(() => m15MarketRegime(regimeFrame, now), [regimeFrame, now])
+  const regimeRange = marketRegime?.range ?? null
+  const regimeStatus = marketRegime?.status
+  const sidewaysHold = marketRegime ? regimeStatus === 'sideways' : null
+  const regimeColor = regimeStatus === 'bullish' ? 'text-emerald-200' :
+    regimeStatus === 'bearish' ? 'text-red-200' : regimeStatus === 'sideways' ? 'text-amber-200' : 'text-white/70'
+  const regimeLabel = regimeStatus === 'bullish' ? 'Bullish' : regimeStatus === 'bearish' ? 'Bearish' :
+    regimeStatus === 'sideways' ? 'Sideways' : 'Menunggu data M15'
   useEffect(() => { onSidewaysHold(sidewaysHold) }, [onSidewaysHold, sidewaysHold])
   const quote = live.data?.quoteTime
   const setup = live.data && context
@@ -1110,27 +1117,21 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
         </section>
       </div>
       <div className="grid min-w-0 gap-5">
-      <section id="mapping-sideways" aria-labelledby="mapping-sideways-title" className={`scroll-mt-24 rounded-2xl border p-4 sm:p-6 ${mappingStyles.panel} ${sideways?.hold ? 'border-amber-300/35' : ''}`}>
+      <section id="mapping-regime" aria-labelledby="mapping-regime-title" className={`scroll-mt-24 space-y-3 rounded-2xl border p-4 sm:p-6 ${mappingStyles.panel} ${sidewaysHold ? 'border-amber-300/35' : ''}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 id="mapping-sideways-title" className="flex items-center gap-2 text-base font-semibold"><Waves size={18} aria-hidden="true" className="text-sky-200" /> Sideways M15</h2>
-          <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${sideways?.hold ? 'bg-amber-300/15 text-amber-200' : 'bg-white/5 text-white/80'}`}>{sideways?.hold ? 'Tahan entry' : sideways?.label ?? 'Menunggu data'}</span>
+          <h2 id="mapping-regime-title" className="flex items-center gap-2 text-base font-semibold"><Waves size={18} aria-hidden="true" className={regimeColor} /> Regime Market</h2>
+          <span className="rounded-full border border-white/15 px-2.5 py-1 text-xs text-white/75">Candle M15 tertutup</span>
         </div>
-        {sideways && <details className={`group mt-3 rounded-xl border border-white/10 bg-black/20 ${mappingStyles.disclosure}`}>
-          <summary className={`${mappingStyles.control} flex min-h-11 items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden`}>
-            <span>{sideways.label} <span className="ml-1 text-xs font-normal text-white/65">· Detail</span></span>
-            <ChevronDown size={15} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
-          </summary>
-          <p className={`border-t border-white/10 p-3 text-sm text-white/75 ${mappingStyles.disclosureBody}`}>{sideways.detail}</p>
-        </details>}
-        {sidewaysRange && <>
-          <dl className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
-            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas bawah</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(sidewaysRange.low)}</dd></div>
-            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas atas</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(sidewaysRange.high)}</dd></div>
+        <div role="status">
+          <p className={`text-2xl font-semibold ${regimeColor}`}>{regimeLabel}</p>
+          {marketRegime && <p className="mt-1 text-sm text-white/70">{marketRegime.detail}</p>}
+        </div>
+        {regimeRange && <>
+          <dl className="grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas bawah</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(regimeRange.low)}</dd></div>
+            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas atas</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(regimeRange.high)}</dd></div>
           </dl>
-          <button type="button" aria-pressed={showRange} onClick={onToggleRange}
-            className={`${mappingStyles.control} mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-400/30 px-3 text-sm font-semibold text-sky-200 hover:bg-sky-400/10`}>
-            <LineChart size={15} aria-hidden="true" />{showRange ? 'Sembunyikan batas range' : 'Lihat batas range di chart'}
-          </button>
+          <MappingChart compact timeframe="M15" candles={regimeFrame.candles} range={regimeRange} target={null} zones={emptyRegimeZones} />
         </>}
       </section>
       <section id="mapping-fomo" aria-labelledby="mapping-price-status" className={`scroll-mt-24 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
@@ -1178,7 +1179,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
           <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
             {[
               ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
-              ['Regime M15', structureFresh ? context?.regime.label : 'Data tertunda'],
+              ['Regime M15', regimeLabel],
               ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda'],
               ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda'],
             ].map(([label,value]) =>

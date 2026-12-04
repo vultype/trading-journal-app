@@ -15,7 +15,7 @@ function latestWindow(length: number, width: number) {
   return { from: Math.max(0, length - count), to: length + 2 }
 }
 
-export function MappingChart({ timeframe, target, candles, zones, selectedKey, range }: { timeframe: string; target: number | null; range: SidewaysRange | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string }) {
+export function MappingChart({ timeframe, target, candles, zones, selectedKey, range, compact = false }: { timeframe: string; target: number | null; range: SidewaysRange | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string; compact?: boolean }) {
   const host = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
   const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
@@ -167,7 +167,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
   function focusLatest() {
     const chart = chartRef.current
     if (!chart || !plotted.current.length) return
-    focusOverlays.current = false
+    focusOverlays.current = compact
     const scale = chart.timeScale()
     scale.setVisibleLogicalRange(latestWindow(plotted.current.length, scale.width()))
     chart.priceScale('right').applyOptions({ autoScale: true })
@@ -179,7 +179,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
         <span>XAU/USD · {timeframe} · WIB</span>
         <button type="button" className="rounded px-2 py-1 hover:bg-white/10" onClick={focusLatest}>Fokus candle terbaru</button>
       </div>
-      <div className="relative h-[430px] sm:h-[520px]">
+      <div className={compact ? "relative h-56" : "relative h-[430px] sm:h-[520px]"}>
         <div ref={host} className="absolute inset-0" />
         <canvas ref={overlay} className="pointer-events-none absolute left-0 top-0 z-10" aria-hidden="true" />
       </div>

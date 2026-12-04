@@ -79,7 +79,7 @@ function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boun
   return { direction, boundary, brokenDirection }
 }
 
-function structureDirection(frame: TFData): Dir {
+export function structureDirection(frame: TFData): Dir {
   return frame.structure.label === 'Uptrend' ? 'BULLISH' :
     frame.structure.label === 'Downtrend' ? 'BEARISH' : 'NETRAL'
 }
@@ -89,6 +89,30 @@ function momentumDirection(score: number): Dir {
 }
 
 const labels = { BULLISH: 'Bullish', BEARISH: 'Bearish', NETRAL: 'Netral' }
+
+function m15RegimeStrength(m15: TFData) {
+  return regimeOf({
+    bbSqueeze: m15.boll.squeeze,
+    adx: m15.adx,
+    adxTrend: m15.adxTrend,
+    trendUp: m15.plusDI >= m15.minusDI,
+    er: efficiencyRatio(m15.candles.map(bar => bar.c), 14),
+    diSpread: Math.abs(m15.plusDI - m15.minusDI),
+  })
+}
+
+export function m15MarketRegime(m15: TFData, now: number) {
+  if (!scalpFrameFresh(m15, 'M15', now)) return null
+  const trend = m15RegimeStrength(m15)
+  const structure = structureDirection(m15)
+  const directional = trend.phase === 'trending' && structure !== 'NETRAL' && trend.dir.toUpperCase() === structure
+  if (directional) return { status: trend.dir === 'bullish' ? 'bullish' as const : 'bearish' as const, detail: m15.structure.detail, range: null }
+  return {
+    status: 'sideways' as const,
+    detail: trend.phase === 'trending' ? 'Kekuatan tren terdeteksi, struktur swing belum searah.' : trend.desc,
+    range: mappingSideways(m15, 'ranging').range,
+  }
+}
 
 export function scalpMarketContext(tf: Record<TF, TFData>) {
   const { M5: m5, M15: m15, H1: h1 } = tf
@@ -100,14 +124,7 @@ export function scalpMarketContext(tf: Record<TF, TFData>) {
   const biasLabel = bias.direction === 'NETRAL' && bias.brokenDirection !== 'NETRAL'
     ? 'Transisi · Struktur batal' : labels[bias.direction]
 
-  const rawRegime = regimeOf({
-    bbSqueeze: m15.boll.squeeze,
-    adx: m15.adx,
-    adxTrend: m15.adxTrend,
-    trendUp: m15.plusDI >= m15.minusDI,
-    er: efficiencyRatio(m15.candles.map(bar => bar.c), 14),
-    diSpread: Math.abs(m15.plusDI - m15.minusDI),
-  })
+  const rawRegime = m15RegimeStrength(m15)
   const regime = bias.brokenDirection !== 'NETRAL' ||
     (rawRegime.phase === 'trending' && rawRegime.dir.toUpperCase() !== bias.direction)
     ? { ...rawRegime, phase: 'ranging' as const, dir: 'netral' as const, label: 'Transisi',
@@ -124,11 +141,13 @@ export function scalpMarketContext(tf: Record<TF, TFData>) {
     momentumM15Label: labels[momentumDirection(m15.momentum)] }
 }
 
+export function scalpFrameFresh(frame: TFData, timeframe: TF, now: number) {
+  const latest = frame.candles.at(-1)
+  const duration = DURATION[timeframe]
+  return frame.candles.length >= 35 && !!latest && latest.t + duration <= now &&
+    now - latest.t <= 2 * duration + 60_000
+}
+
 export function scalpCandlesFresh(tf: Record<TF, TFData>, now: number, frames: TF[] = ['M5', 'M15', 'H1']) {
-  return frames.every(frame => {
-    const { candles } = tf[frame]
-    const latest = candles.at(-1)
-    return candles.length >= 35 && !!latest && latest.t + DURATION[frame] <= now &&
-      now - latest.t <= 2 * DURATION[frame] + 60_000
-  })
+  return frames.every(frame => scalpFrameFresh(tf[frame], frame, now))
 }
