@@ -106,25 +106,23 @@ export function rankedZones(feeds: Partial<Record<ZoneTF, Candle[]>>, price: num
 export function marketLocation(zones: RankedZone[], price: number, atr: number, momentum: number, bias: string) {
   const inside = zones.filter(zone => price >= zone.low && price <= zone.high)
   const correcting = (bias === 'BULLISH' && momentum < -15) || (bias === 'BEARISH' && momentum > 15)
-  const status = [
-    inside.length ? 'Di dalam ' + inside.map(zone => zone.label).join(' / ') : zones.length ? 'Di luar zona terpilih' : 'Menunggu zona',
-    correcting ? 'Koreksi terhadap struktur M15' : '',
-  ].filter(Boolean).join(' · ')
+  const status = inside.length ? 'Di dalam zona' : zones.length ? 'Di luar zona' : 'Menunggu zona'
 
   function assess(buy: boolean) {
     const side = buy ? 'demand' : 'supply'
     const own = inside.find(zone => zone.kind === side)
     const opposite = inside.find(zone => zone.kind !== side)
-    if (own && opposite) return 'Zona bertumpuk · tunggu konfirmasi'
-    if (own) return own.label + ' tersentuh · periksa tahap setup'
-    if (opposite) return 'Risiko FOMO · harga berada di ' + opposite.label
     const eligible = zones.filter(zone => zone.kind === side && (buy ? zone.high < price : zone.low > price))
-    if (!eligible.length) return 'Zona acuan belum tersedia'
-    const distance = Math.min(...eligible.map(zone => buy ? price - zone.high : zone.low - price))
-    if (!(atr > 0)) return 'Menunggu ATR M5'
-    const multiple = distance / atr
-    const chasing = multiple >= 1 && (buy ? momentum > 15 : momentum < -15)
-    return (chasing ? 'Risiko FOMO' : 'Di luar zona') + ' · ' + multiple.toFixed(1) + ' ATR dari ' + (buy ? 'support' : 'resistance')
+    const gap = (zone: RankedZone) => buy ? price - zone.high : zone.low - price
+    const zone = own ?? eligible.sort((a, b) => gap(a) - gap(b))[0]
+    const distance = zone ? own ? 0 : gap(zone) : null
+    const scale = Number.isFinite(atr) && atr > 0 ? atr * 5 : null
+    const chasing = !!opposite || (distance !== null && distance >= atr && !!scale && (buy ? momentum > 15 : momentum < -15))
+    const label = own && opposite ? 'Zona bertumpuk' : own ? 'Di dalam zona' :
+      chasing ? 'Risiko FOMO' : !zone ? 'Zona belum tersedia' : 'Di luar zona'
+    const fill = distance === 0 ? 0 : distance !== null && scale ? Math.min(100, distance / scale * 100) : null
+    return { label, zone, distance, fill, caution: !!opposite || chasing, opposite }
   }
-  return { status, buy: assess(true), sell: assess(false) }
+
+  return { status, correcting, buy: assess(true), sell: assess(false) }
 }

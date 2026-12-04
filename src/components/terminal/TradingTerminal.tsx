@@ -899,9 +899,8 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
+export function MappingOverallBias({ userId, zones, onFocusZone }: {
   userId: string
-  onTarget: (price: number | null) => void
   zones: RankedZone[]
   onFocusZone: (key: string) => void
 }) {
@@ -948,8 +947,6 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
   const zoneKey = zone?.key
   const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
   const position = tracking && 'entry' in tracking ? tracking : null
-  const activeTarget = finished ? null : tracking?.plannedTarget ?? null
-  useEffect(() => { onTarget(activeTarget) }, [onTarget, activeTarget])
   const stage = position ? 3 : tracking?.status === 'confirmed' ? 2 : tracking?.status === 'touched' ? 1 : zone ? 0 : -1
   const detailStep = mappingSteps[inspectedStep ?? Math.max(stage, 0)]
   const positionSide = position?.zone.kind === 'demand' ? 'BUY' : 'SELL'
@@ -1012,9 +1009,12 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
           {zone && zoneKey && <button type="button"
             onClick={() => onFocusZone(zoneKey)}
             className="mt-3 flex w-full flex-wrap items-center justify-between gap-2 text-xs font-semibold text-primary hover:underline">
-            <span className="border-l-2 border-primary pl-2 text-left"><span className="block text-xs text-white/60">{zone.label}</span><strong className="text-lg tabular-nums text-white">{f2(zone.low)} – {f2(zone.high)}</strong></span><span className="rounded-lg border border-primary/30 px-2 py-1">Lihat di chart ↗</span>
+            <span className="border-l-2 border-primary pl-2 text-left"><span className="block text-xs text-white/60">{zone.label}</span><strong className="text-lg tabular-nums text-white">{f2(zone.low)} – {f2(zone.high)}</strong></span><span className="rounded-lg border border-primary/30 px-2 py-1">Lihat zona ↗</span>
             {gap !== null && <span className="font-normal text-white/60">· {gap === 0 ? 'Dalam zona' : `${f2(gap)} poin`}</span>}
           </button>}
+          {!position && tracking?.plannedTarget !== undefined && <p className="mt-2 text-xs tabular-nums text-white/75">
+            TP rencana <b className="text-white">{f2(tracking.plannedTarget)}</b> · {tracking.plannedSource}
+          </p>}
           {position && <div className="mt-3 space-y-2">
             <div className="flex flex-wrap justify-between gap-2 text-xs tabular-nums">
               <span>Mulai {f2(position.entry)}</span><span>TP {f2(position.target)} · {position.targetSource}</span><span>Batal {f2(position.stop)}</span>
@@ -1044,15 +1044,43 @@ export function MappingOverallBias({ userId, zones, onTarget, onFocusZone }: {
             ].map(([label,value]) =>
               <div key={label} className="flex justify-between gap-2 rounded-lg border border-white/10 bg-white/[0.025] px-3 py-2"><span className="text-white/60">{label}</span><strong>{value}</strong></div>)}
           </div>
-          <div className="mt-3 rounded-lg border border-white/10 bg-black/20 p-3">
-            <h3 className="text-xs font-semibold text-white/60">Status harga saat ini</h3>
-            <p className="mt-1 text-sm font-bold">{location?.status ?? 'Menunggu harga dan candle segar'}</p>
-            {location && <dl className="mt-2 space-y-1.5 text-xs">
-              {([['BUY', location.buy], ['SELL', location.sell]] as const).map(([side, assessment]) =>
-                <div key={side} className="flex gap-2"><dt className="w-9 shrink-0 font-bold">{side}</dt>
-                  <dd className={assessment.includes('FOMO') ? 'text-amber-300' : 'text-white/75'}>{assessment}</dd></div>)}
-            </dl>}
-          </div>
+          <section aria-labelledby="mapping-price-status" className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
+            <div className="flex flex-wrap items-baseline justify-between gap-1">
+              <h3 id="mapping-price-status" className="text-sm font-semibold">Status harga saat ini</h3>
+              <p className="text-xs text-white/65">{location?.status ?? 'Menunggu harga segar'}{location?.correcting ? ' · Koreksi M15' : ''}</p>
+            </div>
+            {location && <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+              {([['BUY', location.buy], ['SELL', location.sell]] as const).map(([side, { label, zone, distance, fill, caution, opposite }]) => (
+                <details key={side} className="group rounded-lg border border-white/10 bg-white/[0.035] open:border-white/25">
+                  <summary className="cursor-pointer list-none rounded-lg p-3 hover:bg-white/5 focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className={`text-xs font-bold ${side === 'BUY' ? 'text-emerald-300' : 'text-red-300'}`}>{side}</span>
+                      <span className={`text-right text-xs font-semibold ${caution ? 'text-amber-300' : 'text-white/80'}`}>
+                        {label} <span aria-hidden="true" className="inline-block text-white/55 group-open:rotate-180">⌄</span>
+                      </span>
+                    </div>
+                    {fill !== null && <div className="mt-2.5">
+                      <div role="meter" aria-label={`Jarak ${side} ke zona`} aria-valuemin={0} aria-valuemax={100}
+                        aria-valuenow={Math.round(fill)} aria-valuetext={distance === 0 ? 'Di zona' : `${f2(distance ?? 0)} poin`}
+                        className="relative h-2 rounded-full bg-gradient-to-r from-emerald-500/60 via-white/20 to-amber-400/70">
+                        <span aria-hidden="true" className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b1110] bg-white shadow"
+                          style={{ left: `clamp(6px, ${fill}%, calc(100% - 6px))` }} />
+                      </div>
+                      <div aria-hidden="true" className="mt-1.5 flex justify-between text-[10px] text-white/60"><span>Di zona</span><span>Jauh</span></div>
+                    </div>}
+                  </summary>
+                  <div className="space-y-1.5 border-t border-white/10 px-3 py-2.5 text-xs text-white/75">
+                    {zone ? <>
+                      <p>{zone.label} · <span className="tabular-nums">{f2(zone.low)}–{f2(zone.high)}</span></p>
+                      {distance !== null && <p>{distance === 0 ? 'Harga berada di dalam zona.' : `Jarak ${f2(distance)} poin ke tepi zona.`}</p>}
+                      <button type="button" className="font-semibold text-primary hover:underline" onClick={() => onFocusZone(zone.key)}>Lihat zona ↗</button>
+                    </> : <p>Belum ada zona acuan {side}.</p>}
+                    {opposite && <p>Harga menyentuh {opposite.label} di sisi lawan.</p>}
+                  </div>
+                </details>
+              ))}
+            </div>}
+          </section>
           <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
             {([['Makro', result.macro], ['Teknikal', result.tech], ['Sentimen', result.senti]] as const).map(([label, score]) => (
               <div key={label} className="rounded-lg bg-white/[0.04] p-2">
