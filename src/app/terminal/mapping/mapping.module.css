@@ -43,3 +43,23 @@
   .control, .control:active:not(:disabled) { transition: none; transform: none; }
   .disclosure[open] > .disclosureBody, .reveal { animation: none; }
 }
+
+.shell[data-market-tone='bullish'] { --market-accent: 110 231 183; }
+.shell[data-market-tone='bearish'] { --market-accent: 252 165 165; }
+.shell[data-market-tone='neutral'] { --market-accent: 253 224 130; }
+
+.shell[data-market-tone] {
+  background: radial-gradient(ellipse at 17% 0%, rgb(var(--market-accent) / 13%), transparent 35rem), #080d0c;
+}
+
+.shell[data-market-tone] .panel {
+  border-color: rgb(var(--market-accent) / 19%);
+  background: linear-gradient(150deg, rgb(var(--market-accent) / 6%), transparent 65%), #0d1412;
+}
+
+.marketAccent { color: rgb(var(--market-accent)); }
+.marketBadge {
+  color: rgb(var(--market-accent));
+  background-color: rgb(var(--market-accent) / 8%);
+  border-color: rgb(var(--market-accent) / 28%);
+}

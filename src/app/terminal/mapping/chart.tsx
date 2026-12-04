@@ -10,6 +10,11 @@ const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', 
 const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
+function latestWindow(length: number, width: number) {
+  const count = width > 0 && width < 520 ? 24 : 34
+  return { from: Math.max(0, length - count), to: length + 2 }
+}
+
 export function MappingChart({ timeframe, target, candles, zones, selectedKey, range }: { timeframe: string; target: number | null; range: SidewaysRange | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string }) {
   const host = useRef<HTMLDivElement>(null)
   const overlay = useRef<HTMLCanvasElement>(null)
@@ -17,6 +22,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
   const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
   const plotted = useRef<CandlestickData[]>([])
   const rangeRef = useRef<SidewaysRange | null>(null)
+  const focusOverlays = useRef(true)
   const selection = useRef<RankedZone | undefined>(undefined)
   const zoneRef = useRef<{ time: UTCTimestamp; label: string; high: number; low: number; rbs: boolean; supply: boolean; selected: boolean; priority: boolean }[]>([])
 
@@ -37,7 +43,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
       upColor: '#34d399', wickUpColor: '#34d399', downColor: '#f87171', wickDownColor: '#f87171',
       autoscaleInfoProvider: ((original) => {
         const info = original()
-        if (!info) return info
+        if (!info || !focusOverlays.current) return info
         const zone = selection.current
         const bounds = rangeRef.current
         return { ...info, priceRange: {
@@ -105,6 +111,10 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
   }, [])
 
   useEffect(() => {
+    if (selectedKey) focusOverlays.current = true
+  }, [selectedKey])
+
+  useEffect(() => {
     const series = seriesRef.current
     if (!series) return
     selection.current = zones.find(zone => zone.key === selectedKey)
@@ -118,7 +128,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
     const range = scale?.getVisibleLogicalRange()
     const atLatest = !range || range.to >= previous.length - 2
     series.setData(rows)
-    if (!previous.length) scale?.setVisibleLogicalRange({ from: Math.max(0, rows.length - 55), to: rows.length + 3 })
+    if (!previous.length && scale && rows.length) scale.setVisibleLogicalRange(latestWindow(rows.length, scale.width()))
     else if (range) {
       const dropped = rows.findIndex(row => row.time === previous[0].time) === -1
         ? Math.max(0, previous.findIndex(row => row.time === rows[0]?.time)) : 0
@@ -140,6 +150,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
   useEffect(() => {
     const series = seriesRef.current
     if (!series || rangeLow === undefined || rangeHigh === undefined) return
+    focusOverlays.current = true
     rangeRef.current = { low: rangeLow, high: rangeHigh }
     const options = { color: '#7dd3fc', lineWidth: 1 as const, lineStyle: LineStyle.Dashed }
     const low = series.createPriceLine({ ...options, price: rangeLow, title: 'Bawah M15' })
@@ -153,11 +164,20 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
     }
   }, [rangeLow, rangeHigh])
 
+  function focusLatest() {
+    const chart = chartRef.current
+    if (!chart || !plotted.current.length) return
+    focusOverlays.current = false
+    const scale = chart.timeScale()
+    scale.setVisibleLogicalRange(latestWindow(plotted.current.length, scale.width()))
+    chart.priceScale('right').applyOptions({ autoScale: true })
+  }
+
   return (
     <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0b1110]">
       <div className="flex items-center justify-between px-3 py-2 text-xs text-white/65">
         <span>XAU/USD · {timeframe} · WIB</span>
-        <button type="button" className="rounded px-2 py-1 hover:bg-white/10" onClick={() => chartRef.current?.timeScale().scrollToRealTime()}>Ke candle terbaru</button>
+        <button type="button" className="rounded px-2 py-1 hover:bg-white/10" onClick={focusLatest}>Fokus candle terbaru</button>
       </div>
       <div className="relative h-[430px] sm:h-[520px]">
         <div ref={host} className="absolute inset-0" />

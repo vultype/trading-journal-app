@@ -901,8 +901,9 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onToggleRange, showRange }: {
+export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onToggleRange, showRange, onSidewaysHold }: {
   onRange: (range: SidewaysRange | null) => void
+  onSidewaysHold: (hold: boolean | null) => void
   onToggleRange: () => void
   showRange: boolean
   onTarget: (price: number | null) => void
@@ -931,6 +932,8 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
   const sideways = structureFresh ? context?.sideways : undefined
   const sidewaysRange = sideways?.range ?? null
   useEffect(() => { onRange(sidewaysRange) }, [onRange, sidewaysRange])
+  const sidewaysHold = sideways?.hold ?? null
+  useEffect(() => { onSidewaysHold(sidewaysHold) }, [onSidewaysHold, sidewaysHold])
   const quote = live.data?.quoteTime
   const setup = live.data && context
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)

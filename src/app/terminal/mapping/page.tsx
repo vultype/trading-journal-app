@@ -21,11 +21,16 @@ const chartTimeframes = ['M1', 'M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const
 type ChartTF = typeof chartTimeframes[number]
 const contextTimeframes = ['M15', 'M30', 'H1'] as const
 
+type Direction = 'bullish' | 'bearish' | 'neutral'
+const directionLabel = { bullish: 'Bullish', bearish: 'Bearish', neutral: 'Netral' } as const
+
 function summarize(candles: Candle[], duration: number) {
-  const closed = candles.filter(bar => bar.t + duration <= Date.now()).map(bar => ({ ...bar, v: 1 }))
+  const now = Date.now()
+  const closed = candles.filter(bar => bar.t + duration <= now).map(bar => ({ ...bar, v: 1 }))
   if (closed.length < 35) return null
   const last = closed[closed.length - 1]
-  const technical = computeTF(closed, duration)
+  if (now - last.t > 2 * duration + 60_000) return null
+  const technical = computeTF(closed, duration, now)
   const diSpread = technical.plusDI - technical.minusDI
   const comparisons = [
     technical.ema9.at(-1)! - technical.ema21.at(-1)!,
@@ -35,10 +40,37 @@ function summarize(candles: Candle[], duration: number) {
   ]
   const bullish = (comparisons.reduce((sum, value) => sum + (value > 0 ? 1 : value < 0 ? 0 : .5), 0) / comparisons.length) * 100
   const { label: volatility } = terminalVolatility(closed)
+  const structure: Direction = technical.structure.label === 'Uptrend' ? 'bullish' :
+    technical.structure.label === 'Downtrend' ? 'bearish' : 'neutral'
   return {
+    structure,
     trend: bullish >= 62.5 ? 'Naik' : bullish <= 37.5 ? 'Turun' : 'Datar',
     bullish, bearish: 100 - bullish, typicalMove: technical.atr,
     volatility,
+  }
+}
+
+function topDownDirection(h1?: Direction, m30?: Direction, m15?: Direction, m5?: Direction) {
+  if (!h1 || !m30 || !m15) return { tone: 'neutral', label: 'Menunggu data struktur', detail: 'Perlu candle tertutup H1, M30, dan M15 yang segar.' }
+  if (h1 !== 'neutral') {
+    if ([m30, m15].some(direction => direction !== 'neutral' && direction !== h1)) {
+      return { tone: 'neutral', label: 'Arah campuran', detail: `H1 ${directionLabel[h1]} berlawanan dengan struktur M30 atau M15.` }
+    }
+    if (m30 !== h1 && m15 !== h1) {
+      return { tone: 'neutral', label: 'Belum konfirmasi', detail: `H1 ${directionLabel[h1]}, sementara M30 dan M15 masih netral.` }
+    }
+  } else if (m30 === 'neutral' || m15 !== m30) {
+    return { tone: 'neutral', label: 'Belum ada arah dominan', detail: 'H1 netral dan M30 serta M15 belum searah.' }
+  }
+
+  const tone = h1 === 'neutral' ? m30 : h1
+  const execution = !m5 ? 'Data M5 belum segar.' : m5 === tone ? 'M5 searah.' :
+    m5 === 'neutral' ? 'M5 masih netral.' : 'M5 berlawanan dengan arah dominan.'
+  return {
+    tone,
+    label: `${directionLabel[tone]} dominan`,
+    detail: (h1 === 'neutral' ? 'H1 netral, M30 dan M15 searah. ' :
+      `H1 searah dengan ${[m30 === tone ? 'M30' : '', m15 === tone ? 'M15' : ''].filter(Boolean).join(' dan ')}. `) + execution,
   }
 }
 
@@ -48,6 +80,7 @@ export default function MappingPage() {
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
   const [range, setRange] = useState<SidewaysRange | null>(null)
+  const [sidewaysHold, setSidewaysHold] = useState<boolean | null>(null)
   const [showRange, setShowRange] = useState(false)
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
@@ -125,11 +158,12 @@ export default function MappingPage() {
   const candles = feeds.M5 ?? emptyCandles
   const chartCandles = feeds[chartTimeframe] ?? emptyCandles
   const zones = useMemo(() => rankedZones(feeds, candles.at(-1)?.c ?? 0), [candles, feeds])
-  const market = useMemo(() => summarize(candles, 300_000), [candles])
-  const higher = useMemo(() => [
-    { tf: 'M30', value: summarize(feeds.M30 ?? [], 1_800_000) },
-    { tf: 'H1', value: summarize(feeds.H1 ?? [], 3_600_000) },
-  ], [feeds.M30, feeds.H1])
+  const m5 = useMemo(() => summarize(candles, 300_000), [candles])
+  const m15 = useMemo(() => summarize(feeds.M15 ?? emptyCandles, 900_000), [feeds.M15])
+  const m30 = useMemo(() => summarize(feeds.M30 ?? emptyCandles, 1_800_000), [feeds.M30])
+  const h1 = useMemo(() => summarize(feeds.H1 ?? emptyCandles, 3_600_000), [feeds.H1])
+  const topDown = topDownDirection(h1?.structure, m30?.structure, m15?.structure, m5?.structure)
+  const marketTone = sidewaysHold ? 'neutral' : topDown.tone
   if (loading || !userId) return <div className="p-6">Memeriksa sesi…</div>
   const last = candles.at(-1)
   const error = errors.M5
@@ -140,7 +174,7 @@ export default function MappingPage() {
     : zones.filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
 
   return (
-    <main className={`min-h-dvh text-white motion-safe:scroll-smooth ${styles.shell}`}>
+    <main data-market-tone={marketTone} className={`min-h-dvh text-white motion-safe:scroll-smooth ${styles.shell}`}>
       <header className="sticky top-0 z-20 border-b border-emerald-200/10 bg-[#0a110e]/95 backdrop-blur">
         <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-4 px-4 py-3 sm:px-7">
           <div className="flex min-w-0 items-center gap-3">
@@ -171,7 +205,7 @@ export default function MappingPage() {
         </nav>
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} showRange={showRange} onToggleRange={() => {
+        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} onSidewaysHold={setSidewaysHold} showRange={showRange} onToggleRange={() => {
           setShowRange(!showRange)
           if (!showRange) {
             setChartTimeframe('M15')
@@ -196,14 +230,27 @@ export default function MappingPage() {
         {last && (
           <details className={`group rounded-2xl ${styles.panel} ${styles.disclosure}`}>
             <summary className={`${styles.control} flex min-h-12 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
-              <span className="flex items-center gap-2"><Radio size={15} aria-hidden="true" className="text-emerald-200" /> Indikator lintas timeframe</span>
+              <span className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="flex items-center gap-2"><Radio size={15} aria-hidden="true" className={styles.marketAccent} /> Indikator lintas timeframe</span>
+                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${styles.marketBadge}`}>{sidewaysHold ? 'Sideways / transisi' : topDown.label}</span>
+              </span>
               <ChevronDown size={16} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
             </summary>
             <div className={`space-y-3 border-t border-white/10 p-4 ${styles.disclosureBody}`}>
-            <div className="grid gap-2 sm:grid-cols-3">
-              {[{ tf: 'M5', value: market }, ...higher].map(({ tf, value }) => (
+            <div className={`rounded-xl border p-3 ${styles.marketBadge}`}>
+              <h3 className="text-sm font-semibold">Kesimpulan top-down · {topDown.label}</h3>
+              <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Filter Sideways M15 sedang menahan entry.' : ''}</p>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+              {([
+                { tf: 'H1', role: 'Konteks utama', value: h1 },
+                { tf: 'M30', role: 'Struktur menengah', value: m30 },
+                { tf: 'M15', role: 'Struktur intraday', value: m15 },
+                { tf: 'M5', role: 'Timing setup', value: m5 },
+              ]).map(({ tf, role, value }) => (
                 <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
-                  <div className="flex items-center justify-between text-sm font-semibold"><span>{tf}</span><span>{value?.trend ?? 'Data belum tersedia'}</span></div>
+                  <div className="flex flex-wrap items-baseline justify-between gap-1 text-sm font-semibold"><span>{tf} <span className="text-xs font-normal text-white/65">· {role}</span></span>
+                    <span className={value?.structure === 'bullish' ? 'text-emerald-200' : value?.structure === 'bearish' ? 'text-red-200' : 'text-amber-200'}>{value ? directionLabel[value.structure] : 'Data belum tersedia'}</span>
+                  </div>
                   {value && <>
                     <div className="mt-2 flex justify-between text-xs tabular-nums">
                       <span className="text-emerald-400">Bullish {value.bullish}%</span><span className="text-red-400">Bearish {value.bearish}%</span>
@@ -214,7 +261,7 @@ export default function MappingPage() {
                 </div>
               ))}
             </div>
-            <p className="text-xs text-white/50">Persentase menunjukkan keselarasan indikator pada candle tertutup. Volatilitas membandingkan gerak terbaru dengan kondisi biasanya.</p>
+            <p className="text-xs text-white/50">Label arah membaca struktur harga. Persentase menunjukkan keselarasan indikator pada candle tertutup. Volatilitas membandingkan gerak terbaru dengan kondisi biasanya.</p>
             </div>
           </details>
         )}
