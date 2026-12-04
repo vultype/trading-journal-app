@@ -24,7 +24,7 @@ import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
-import { mappingCost, mappingEntryRR } from '@/lib/mapping-entry'
+import { mappingCost, mappingEntryRR, withinMappingEntry } from '@/lib/mapping-entry'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
@@ -894,7 +894,7 @@ function setupFromFeed(feed: LiveXau, m5: Candle[], m1: Candle[], now: number, n
 
 const mappingSteps = [
   { label: 'Pantau', detail: 'Pantau zona terdekat yang searah dengan struktur M15.' },
-  { label: 'Sinyal', detail: 'Harga menyentuh demand atau supply. Pantulan masih menunggu konfirmasi M1.' },
+  { label: 'Zona tersentuh', detail: 'Harga sudah menyentuh zona. Entry menunggu arah, regime, pemicu M1, dan rentang harga yang valid.' },
   { label: 'Boleh entry', detail: 'Candle M1 menutup melewati high atau low candle sentuhan, searah struktur M15, dengan regime trending dan target tersedia.' },
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
@@ -955,8 +955,6 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
   const progress = position ? tracking?.status === 'target' ? 100 : tracking?.status === 'stopped' ? 0 :
     clamp(((quotePrice ?? position.entry) - position.entry) / (position.target - position.entry) * 100, 0, 100) : 0
   const gap = zone && quotePrice !== undefined ? Math.max(zone.low - quotePrice, quotePrice - zone.high, 0) : null
-  const title = tracking?.status === 'target' ? 'TP tercapai' : tracking?.status === 'stopped' ? 'Setup batal' :
-    tracking?.status === 'missed' ? 'Entry terlewat' : position ? 'Setup dipantau' : !quoteFresh ? 'Menunggu data' : guard && stage < 1 ? 'Ditahan' : stage < 0 ? 'Tenang' : mappingSteps[stage].label
   const audibleStage = tracking?.status ?? (candidate ? 'watch' : 'idle')
   useEffect(() => {
     if (!quoteFresh) return
@@ -968,26 +966,32 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
       tracking?.zone.kind === 'demand' ? 'up' : tracking?.zone.kind === 'supply' ? 'down' : 'flat'
     playChime(tone, direction)
   }, [audibleStage, quoteFresh, setupAudio, tracking?.zone.kind])
-  const waiting = tracking?.status === 'missed' ? tracking.reason : guard ? `News Guard aktif · ${guard.title}` : tracking?.status === 'touched'
-    ? !allowEntry ? 'Zona tersentuh. ' + (setup?.fresh ? context?.confirmation ?? 'Tunggu regime M15 trending.' : 'Menunggu feed segar.') :
-      direction !== (tracking.zone.kind === 'demand' ? 'BULLISH' : 'BEARISH')
-        ? 'Zona tersentuh. Tunggu struktur M15 searah.' : 'Tunggu close M1 melewati candle sentuhan dan adanya target.'
-    : tracking?.status === 'confirmed' ? 'Menunggu harga berikutnya untuk memulai simulasi.' :
-      !setup?.fresh ? 'Menunggu feed segar.' : candidate ? 'Menunggu harga masuk ke zona terpilih.' : 'Menunggu zona searah struktur M15.'
   const updateTime = (timestamp: number) => new Date(timestamp).toLocaleTimeString('id-ID', {
     timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit',
   })
 
   const entryPlan = !finished && tracking && 'entryBand' in tracking ? tracking : null
   const checkSide = zone?.kind === 'demand' ? 'BULLISH' : 'BEARISH'
-  const alignmentReady = !!zone && !!setup?.fresh && direction === checkSide && !context?.confirmation
+  const dataReady = quoteFresh && !!setup?.fresh
+  const alignmentReady = !!zone && dataReady && direction === checkSide && !context?.confirmation
+  const alignmentReason = !dataReady ? 'Menunggu data struktur segar' : !zone ? 'Menunggu zona' :
+    direction === 'NETRAL' ? 'Bias M15 masih netral' : direction !== checkSide
+      ? `Bias M15 ${direction.toLowerCase()} berlawanan dengan setup ${checkSide === 'BULLISH' ? 'BUY' : 'SELL'}`
+      : context?.confirmation ?? 'Menunggu arah sejalan'
+  const priceReady = !!entryPlan && now < entryPlan.expiresAt && quotePrice !== undefined &&
+    withinMappingEntry(quotePrice, entryPlan.entryBand)
   const entryChecks = [
-    { title: 'Data harga', ready: quoteFresh && !!setup?.fresh, waiting: 'Menunggu data segar' },
-    { title: 'Lokasi zona', ready: !!tracking && !finished, waiting: 'Menunggu sentuhan' },
-    { title: 'Arah M15 / H1 dan M5', ready: alignmentReady, waiting: context?.confirmation ?? 'Menunggu arah sejalan' },
-    { title: 'Regime dan News Guard', ready: !!setup?.fresh && context?.regime.phase === 'trending' && !guard, waiting: guard ? 'News Guard aktif' : 'Menunggu M15 trending' },
-    { title: 'Pemicu M1 dan ruang ke TP', ready: !!entryPlan, waiting: tracking?.status === 'missed' ? tracking.reason : 'Menunggu close M1 dan RR ≥ 2R' },
+    { title: 'Data harga dan struktur', ready: dataReady, waiting: 'Menunggu data segar' },
+    { title: 'Sentuhan zona', ready: !!tracking && !finished, waiting: 'Menunggu sentuhan' },
+    { title: 'Arah M15 / H1 dan M5', ready: alignmentReady, waiting: alignmentReason },
+    { title: 'Regime dan News Guard', ready: dataReady && context?.regime.phase === 'trending' && !guard, waiting: guard ? 'News Guard aktif' : 'Menunggu M15 trending' },
+    { title: 'Pemicu M1 dan ruang ke TP', ready: !!position || priceReady, waiting: entryPlan ? 'Harga di luar rentang entry atau masa berlaku habis' : 'Menunggu close M1 dan RR ≥ 2R' },
   ]
+  const blocker = entryChecks.find(check => !check.ready)?.waiting
+  const title = tracking?.status === 'target' ? 'TP tercapai' : tracking?.status === 'stopped' ? 'Setup batal' :
+    tracking?.status === 'missed' ? 'Entry terlewat' : position ? 'Setup dipantau' :
+      dataReady && !blocker ? 'Boleh entry' : tracking ? 'Entry belum valid' : 'Pantau zona'
+  const waiting = tracking?.status === 'missed' ? tracking.reason : blocker ?? 'Harga masih di dalam rentang entry.'
 
   return (
     <div className="grid gap-3 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
@@ -1003,9 +1007,8 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
           {quote && <span className="text-xs tabular-nums text-white/55">{quoteFresh ? 'Update' : 'Harga terakhir'} {updateTime(quote)} WIB</span>}
         </div>
         <h2 id="mapping-setup-title" className="mt-4 inline-flex rounded-xl border border-primary/30 bg-primary/10 px-3 py-1.5 text-lg font-bold text-primary" role="status">
-          {title === 'Sinyal' ? 'Sinyal aktif' : title}
+          {title}
         </h2>
-        {stage === 1 && <span className="ml-2 inline-block rounded-lg border border-amber-400/30 px-2 py-1 text-xs text-amber-300">Menunggu konfirmasi M1</span>}
         <div className="mt-4 grid grid-cols-4 gap-1.5 sm:gap-2" role="group" aria-label="Tahapan setup">
           {mappingSteps.map(({ label }, index) => (
             <button key={label} type="button" aria-current={stage === index && !guard && quoteFresh ? 'step' : undefined}
@@ -1018,7 +1021,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
         <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-sm text-white/75">
           {inspectedStep !== null ? <p>{detailStep.detail}</p> : position
             ? <p><b className="text-white">{positionSide} simulasi</b> · mulai {updateTime(position.enteredAt)} WIB{!quoteFresh && !finished ? ' · pembaruan harga tertunda' : ''}</p>
-            : <p><b className="text-white">{stage === 1 ? 'Zona tersentuh' : 'Yang ditunggu'}</b> · {waiting}</p>}
+            : <p><b className="text-white">{tracking?.status === 'missed' ? 'Alasan' : stage === 1 ? 'Zona tersentuh' : 'Validasi'}</b> · {waiting}</p>}
           {zone && zoneKey && <button type="button"
             onClick={() => onFocusZone(zoneKey)}
             className="mt-3 flex w-full flex-wrap items-center justify-between gap-2 text-xs font-semibold text-primary hover:underline">
@@ -1047,7 +1050,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
             </li>)}
           </ul>
           <p className="text-xs text-white/55">{mappingCost === null ? 'Spread dan biaya belum tersedia. Perhitungan memakai RR kotor.' : `Estimasi spread dan biaya ${f2(mappingCost)} poin.`}</p>
-          {entryPlan && <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs tabular-nums">
+          {entryPlan && (position || !blocker) && <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs tabular-nums">
             <p className="font-semibold text-emerald-300">Rentang entry {f2(entryPlan.entryBand.low)}–{f2(entryPlan.entryBand.high)}</p>
             <p className="mt-1 text-white/75">Batas batal {f2(entryPlan.stop)} · TP {f2(entryPlan.target)} · Berlaku sampai {updateTime(entryPlan.expiresAt)} WIB</p>
             {quoteFresh && (position || quotePrice !== undefined) && <p className="mt-1 text-white/75">{mappingCost === null ? 'RR kotor' : 'Estimasi RR setelah biaya'} {mappingEntryRR(position?.entry ?? quotePrice!, entryPlan.stop, entryPlan.target).toFixed(2)}R</p>}
