@@ -1004,6 +1004,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
 
   return (
     <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
+      <div className="grid min-w-0 gap-5">
       <section aria-labelledby="mapping-setup-title" className={`min-w-0 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <p className="flex items-center gap-2 text-base font-semibold text-white"><Crosshair size={17} aria-hidden="true" className="text-emerald-200" /> Setup XAU/USD</p>
@@ -1024,20 +1025,30 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
             </span>
           </h2>
         </div>
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-4" role="group" aria-label="Tahapan setup">
-          {mappingSteps.map(({ label }, index) => (
-            <button key={label} type="button" aria-current={stage === index && !guard && quoteFresh ? 'step' : undefined}
-              aria-pressed={inspectedStep === index} onClick={() => setInspectedStep(inspectedStep === index ? null : index)}
-              className={`${mappingStyles.control} flex min-h-12 items-center gap-2 rounded-xl border px-3 py-2 text-left text-xs font-semibold
-                ${inspectedStep === index || stage === index ? 'border-emerald-200/40 bg-emerald-300/10 text-emerald-100' : 'border-white/10 bg-white/[0.025] text-white/75 hover:bg-white/10'}`}>
-              <span aria-hidden="true" className={`grid size-6 shrink-0 place-items-center rounded-full border border-current/30 tabular-nums ${index <= stage ? 'text-emerald-200' : 'text-white/60'}`}>
-                {index < stage ? <Check size={12} /> : index + 1}
-              </span>
-              <span>{label}</span>
-            </button>
-          ))}
-        </div>
-        <div className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-sm text-white/75">
+        <ol className="mt-5 grid grid-cols-2 gap-2 sm:grid-cols-4" aria-label="Tahapan setup">
+          {mappingSteps.map(({ label }, index) => {
+            const current = stage === index
+            const complete = stage > index
+            return <li key={label} className="min-w-0">
+              <button type="button" aria-current={current ? 'step' : undefined} aria-controls="mapping-step-detail"
+                aria-pressed={inspectedStep === index} onClick={() => setInspectedStep(inspectedStep === index ? null : index)}
+                className={`${mappingStyles.control} group flex h-full min-h-24 w-full flex-col items-start gap-2 rounded-xl border border-t-2 px-3 py-3 text-left
+                  ${current ? 'border-emerald-300/40 border-t-emerald-300 bg-emerald-300/10' : complete ? 'border-white/10 border-t-emerald-300/45 bg-white/[0.035]' : 'border-white/10 bg-black/15'}
+                  ${inspectedStep === index ? 'ring-1 ring-inset ring-white/40' : 'hover:bg-white/10'}`}>
+                <span className="flex w-full flex-wrap items-center justify-between gap-1.5">
+                  <span aria-hidden="true" className={`grid size-7 shrink-0 place-items-center rounded-full border tabular-nums ${current ? 'border-emerald-200 bg-emerald-200 font-semibold text-emerald-950' : complete ? 'border-emerald-300/35 text-emerald-200' : 'border-white/18 text-white/70'}`}>
+                    {complete ? <Check size={14} /> : index + 1}
+                  </span>
+                  <span className={`text-[11px] font-medium ${current || complete ? 'text-emerald-200' : 'text-white/65'}`}>
+                    {current ? 'Aktif' : complete ? 'Selesai' : 'Menunggu'}
+                  </span>
+                </span>
+                <span className={`text-sm font-semibold leading-tight ${current ? 'text-emerald-100' : 'text-white/80'}`}>{label}</span>
+              </button>
+            </li>
+          })}
+        </ol>
+        <div id="mapping-step-detail" className="mt-3 rounded-xl border border-white/10 bg-white/[0.04] p-3 text-sm text-white/75">
           {inspectedStep !== null ? <p key={inspectedStep} className={mappingStyles.reveal}>{detailStep.detail}</p> : position
             ? <p><b className="text-white">{positionSide} simulasi</b> · mulai {updateTime(position.enteredAt)} WIB{!quoteFresh && !finished ? ' · pembaruan harga tertunda' : ''}</p>
             : <p><b className="text-white">{tracking?.status === 'missed' ? 'Alasan' : stage === 1 ? 'Zona tersentuh' : 'Validasi'}</b> · {waiting}</p>}
@@ -1060,31 +1071,33 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
             </div>
           </div>}
         </div>
-        <section aria-labelledby="mapping-sideways-title" className={`mt-4 rounded-xl border p-4 ${sideways?.hold ? 'border-amber-400/30 bg-amber-400/5' : 'border-white/10 bg-black/20'}`}>
+      </section>
+        <section id="mapping-validation" aria-labelledby="mapping-validation-title" className={`scroll-mt-24 space-y-4 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 id="mapping-sideways-title" className="text-sm font-semibold">Sideways M15</h3>
-            <span className={`rounded-md px-2 py-1 text-xs font-semibold ${sideways?.hold ? 'bg-amber-400/10 text-amber-300' : 'bg-white/5 text-white/75'}`}>
-              {sideways?.hold ? 'Tahan entry' : sideways?.label ?? 'Menunggu data'}
-            </span>
+            <h2 id="mapping-validation-title" className="flex items-center gap-2 text-base font-semibold"><CheckCircle2 size={17} aria-hidden="true" className="text-emerald-200" /> Validasi Entry</h2>
+            <span className="rounded-full border border-white/15 bg-white/5 px-2.5 py-1 text-xs font-medium tabular-nums text-white/80">{entryChecks.filter(check => check.ready).length} dari {entryChecks.length} terpenuhi</span>
           </div>
-          {sideways && <p className="mt-2 text-sm text-white/80"><strong>{sideways.hold ? sideways.label + ' · ' : ''}</strong>{sideways.detail}</p>}
-          {sidewaysRange && <dl className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
-            <div className="rounded-md bg-white/5 p-2"><dt className="text-white/60">Batas bawah</dt><dd className="mt-1 font-bold text-sky-200">{f2(sidewaysRange.low)}</dd></div>
-            <div className="rounded-md bg-white/5 p-2"><dt className="text-white/60">Batas atas</dt><dd className="mt-1 font-bold text-sky-200">{f2(sidewaysRange.high)}</dd></div>
-          </dl>}
-          {sidewaysRange && <button type="button" aria-pressed={showRange} onClick={onToggleRange}
-            className={`${mappingStyles.control} mt-3 min-h-11 rounded-xl border border-sky-400/30 px-3 text-xs font-semibold text-sky-200 hover:bg-sky-400/10`}>
-            {showRange ? 'Sembunyikan batas range' : 'Lihat batas range di chart ↗'}
-          </button>}
-        </section>
-        <section aria-label="Validasi entry" className="mt-4 space-y-3 rounded-xl border border-white/10 bg-black/20 p-4">
-          <h3 className="flex items-center gap-2 text-sm font-semibold"><CheckCircle2 size={15} aria-hidden="true" className="text-emerald-200" /> Validasi Entry</h3>
-          <ul className="divide-y divide-white/10 text-sm">
-            {entryChecks.map(check => <li key={check.title} className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 py-2.5 lg:grid lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-              <span className="flex items-center gap-2 text-white/85">{check.ready ? <Check size={15} aria-hidden="true" className="shrink-0 text-emerald-300" /> : <MinusCircle size={15} aria-hidden="true" className="shrink-0 text-amber-200" />}{check.title}</span>
-              <span className={`text-xs lg:text-right ${check.ready ? 'text-emerald-200' : 'text-white/70'}`}>{check.ready ? 'Terpenuhi' : check.waiting}</span>
+          <ul className="grid gap-2">
+            {entryChecks.map(check => <li key={check.title} className={`flex items-start gap-3 rounded-xl border px-3 py-3 ${check.ready ? 'border-emerald-300/15 bg-emerald-300/5' : 'border-white/10 bg-black/20'}`}>
+              <span className={`grid size-8 shrink-0 place-items-center rounded-lg ${check.ready ? 'bg-emerald-300/10 text-emerald-200' : 'bg-amber-300/10 text-amber-200'}`}>
+                {check.ready ? <Check size={16} aria-hidden="true" /> : <MinusCircle size={16} aria-hidden="true" />}
+              </span>
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-white/90">{check.title}</p>
+                <p className={`mt-0.5 text-xs leading-relaxed ${check.ready ? 'text-emerald-200' : 'text-amber-100/85'}`}>{check.ready ? 'Terpenuhi' : check.waiting}</p>
+              </div>
             </li>)}
           </ul>
+          <details className={`group rounded-xl border border-white/15 bg-white/[0.025] ${mappingStyles.disclosure}`}>
+            <summary className={`${mappingStyles.control} flex min-h-11 items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
+              <span className="inline-flex items-center gap-2"><Info size={15} aria-hidden="true" className="shrink-0 text-sky-200" /> Apa itu pemicu M1 dan ruang ke TP?</span>
+              <ChevronDown size={16} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+            </summary>
+            <dl className={`space-y-3 border-t border-white/10 px-3 py-3 text-sm ${mappingStyles.disclosureBody}`}>
+              <div><dt className="font-semibold text-white">Pemicu M1</dt><dd className="mt-1 text-white/75">Setelah zona tersentuh, candle M1 konfirmasi harus tutup di atas high candle sentuhan untuk BUY, atau di bawah low-nya untuk SELL. Harga juga harus masih berada di sisi pemicu yang sesuai.</dd></div>
+              <div><dt className="font-semibold text-white">Ruang ke TP</dt><dd className="mt-1 text-white/75">Jarak dari harga entry ke target dibandingkan dengan jarak ke batas batal. Minimum 2R. Jika risiko 1 poin, target perlu memberi setidaknya 2 poin potensi hasil, dengan biaya ikut dihitung bila tersedia.</dd></div>
+            </dl>
+          </details>
           <p className="text-xs text-white/55">{mappingCost === null ? 'Spread dan biaya belum tersedia. Perhitungan memakai RR kotor.' : `Estimasi spread dan biaya ${f2(mappingCost)} poin.`}</p>
           {entryPlan && (position || !blocker) && <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs tabular-nums">
             <p className="font-semibold text-emerald-300">Rentang entry {f2(entryPlan.entryBand.low)}–{f2(entryPlan.entryBand.high)}</p>
@@ -1092,30 +1105,40 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
             {quoteFresh && (position || quotePrice !== undefined) && <p className="mt-1 text-white/75">{mappingCost === null ? 'RR kotor' : 'Estimasi RR setelah biaya'} {mappingEntryRR(position?.entry ?? quotePrice!, entryPlan.stop, entryPlan.target).toFixed(2)}R</p>}
           </div>}
         </section>
+      </div>
+      <div className="grid min-w-0 gap-5">
+      <section id="mapping-sideways" aria-labelledby="mapping-sideways-title" className={`scroll-mt-24 rounded-2xl border p-4 sm:p-6 ${mappingStyles.panel} ${sideways?.hold ? 'border-amber-300/35' : ''}`}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="mapping-sideways-title" className="flex items-center gap-2 text-base font-semibold"><Waves size={18} aria-hidden="true" className="text-sky-200" /> Sideways M15</h2>
+          <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${sideways?.hold ? 'bg-amber-300/15 text-amber-200' : 'bg-white/5 text-white/80'}`}>{sideways?.hold ? 'Tahan entry' : sideways?.label ?? 'Menunggu data'}</span>
+        </div>
+        {sideways && <details className={`group mt-3 rounded-xl border border-white/10 bg-black/20 ${mappingStyles.disclosure}`}>
+          <summary className={`${mappingStyles.control} flex min-h-11 items-center justify-between gap-3 rounded-xl px-3 py-2 text-sm font-medium [&::-webkit-details-marker]:hidden`}>
+            <span>{sideways.label} <span className="ml-1 text-xs font-normal text-white/65">· Detail</span></span>
+            <ChevronDown size={15} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+          </summary>
+          <p className={`border-t border-white/10 p-3 text-sm text-white/75 ${mappingStyles.disclosureBody}`}>{sideways.detail}</p>
+        </details>}
+        {sidewaysRange && <>
+          <dl className="mt-3 grid grid-cols-2 gap-2 text-xs tabular-nums">
+            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas bawah</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(sidewaysRange.low)}</dd></div>
+            <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas atas</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(sidewaysRange.high)}</dd></div>
+          </dl>
+          <button type="button" aria-pressed={showRange} onClick={onToggleRange}
+            className={`${mappingStyles.control} mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl border border-sky-400/30 px-3 text-sm font-semibold text-sky-200 hover:bg-sky-400/10`}>
+            <LineChart size={15} aria-hidden="true" />{showRange ? 'Sembunyikan batas range' : 'Lihat batas range di chart'}
+          </button>
+        </>}
       </section>
-      <section aria-label="Bias menyeluruh" className={`min-w-0 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
-      <h2 className="flex items-center gap-2 text-base font-semibold text-white"><BarChart3 size={17} aria-hidden="true" className="text-emerald-200" /> Ringkasan Market</h2>
-      {result ? (
-        <>
-          <div className="mt-4"><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
-          <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
-            {[
-              ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
-              ['Regime M15', structureFresh ? context?.regime.label : 'Data tertunda'],
-              ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda'],
-              ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda'],
-            ].map(([label,value]) =>
-              <div key={label} className="min-w-0 rounded-xl border border-white/10 bg-white/[0.035] p-3"><span className="block text-xs text-white/70">{label}</span><strong className="mt-1.5 block break-words font-semibold">{value}</strong></div>)}
-          </div>
-          <section aria-labelledby="mapping-price-status" className="mt-3 rounded-xl border border-white/10 bg-black/20 p-3">
+      <section id="mapping-fomo" aria-labelledby="mapping-price-status" className={`scroll-mt-24 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
             <div className="flex flex-wrap items-baseline justify-between gap-1">
-              <h3 id="mapping-price-status" className="text-sm font-semibold">Status harga saat ini</h3>
+              <h2 id="mapping-price-status" className="flex items-center gap-2 text-base font-semibold"><Flame size={17} aria-hidden="true" className="text-amber-200" /> Risiko FOMO</h2>
               <p className="text-xs text-white/65">{location?.status ?? 'Menunggu harga segar'}{location?.correcting ? ' · Koreksi M15' : ''}</p>
             </div>
-            {location && <div className="mt-3 grid gap-2 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+            {location && <div className="mt-3 grid gap-2 sm:grid-cols-2">
               {([['BUY', location.buy], ['SELL', location.sell]] as const).map(([side, { label, zone, distance, fill, caution, opposite }]) => (
-                <details key={side} className={`group rounded-xl border border-white/10 bg-white/[0.035] open:border-emerald-200/30 ${mappingStyles.disclosure}`}>
-                  <summary className={`${mappingStyles.control} list-none rounded-xl p-3 hover:bg-white/10 [&::-webkit-details-marker]:hidden`}>
+                <details key={side} className={`group rounded-xl border ${caution ? 'border-amber-200/25 bg-amber-300/5' : 'border-white/10 bg-white/[0.035]'} ${mappingStyles.disclosure}`}>
+                  <summary className={`${mappingStyles.control} min-h-11 list-none rounded-xl p-3 hover:bg-white/10 [&::-webkit-details-marker]:hidden`}>
                     <div className="flex items-center justify-between gap-2">
                       <span className={`text-xs font-bold ${side === 'BUY' ? 'text-emerald-300' : 'text-red-300'}`}>{side}</span>
                       <span className={`text-right text-xs font-semibold ${caution ? 'text-amber-300' : 'text-white/80'}`}>
@@ -1126,7 +1149,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
                       <div role="meter" aria-label={`Jarak ${side} ke zona`} aria-valuemin={0} aria-valuemax={100}
                         aria-valuenow={Math.round(fill)} aria-valuetext={distance === 0 ? 'Di zona' : `${f2(distance ?? 0)} poin`}
                         className="relative h-2 rounded-full bg-gradient-to-r from-emerald-500/60 via-white/20 to-amber-400/70">
-                        <span aria-hidden="true" className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b1110] bg-white shadow"
+                        <span aria-hidden="true" className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b1110] bg-white shadow motion-safe:transition-[left] motion-safe:duration-200"
                           style={{ left: `clamp(6px, ${fill}%, calc(100% - 6px))` }} />
                       </div>
                       <div aria-hidden="true" className="mt-1.5 flex justify-between text-[10px] text-white/60"><span>Di zona</span><span>Jauh</span></div>
@@ -1143,7 +1166,21 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
                 </details>
               ))}
             </div>}
-          </section>
+      </section>
+      <section aria-label="Bias menyeluruh" className={`min-w-0 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
+      <h2 className="flex items-center gap-2 text-base font-semibold text-white"><BarChart3 size={17} aria-hidden="true" className="text-emerald-200" /> Ringkasan Market</h2>
+      {result ? (
+        <>
+          <div className="mt-4"><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
+          <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
+            {[
+              ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
+              ['Regime M15', structureFresh ? context?.regime.label : 'Data tertunda'],
+              ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda'],
+              ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda'],
+            ].map(([label,value]) =>
+              <div key={label} className="min-w-0 rounded-xl border border-white/10 bg-white/[0.035] p-3"><span className="block text-xs text-white/70">{label}</span><strong className="mt-1.5 block break-words font-semibold">{value}</strong></div>)}
+          </div>
           <details className={`group mt-4 rounded-xl border border-white/10 ${mappingStyles.disclosure}`}>
             <summary className={`${mappingStyles.control} flex min-h-12 items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
               Faktor penggerak XAU/USD <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-white/75 motion-safe:transition-transform group-open:rotate-180" />
@@ -1173,6 +1210,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onRange, onTo
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
       
       </section>
+      </div>
     </div>
   )
 }

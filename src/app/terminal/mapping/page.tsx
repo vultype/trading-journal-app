@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Activity, ArrowLeft, CandlestickChart, ChevronDown, ChevronRight, ExternalLink, Layers, Radio, Send } from 'lucide-react'
+import { Activity, ArrowLeft, CandlestickChart, ChevronDown, ChevronRight, ExternalLink, Flame, Layers, Radio, Send, Waves } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
@@ -160,6 +160,8 @@ export default function MappingPage() {
         <nav aria-label="Navigasi Mapping" className="flex flex-wrap items-center gap-2">
           {([
             ['#mapping-setup', 'Setup', Activity],
+            ['#mapping-sideways', 'Sideways', Waves],
+            ['#mapping-fomo', 'FOMO', Flame],
             ['#mapping-chart', 'Chart', CandlestickChart],
             ['#mapping-zones', 'Zona', Layers],
           ] as const).map(([href, label, Icon]) => <a key={href} href={href}
