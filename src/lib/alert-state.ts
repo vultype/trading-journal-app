@@ -11,6 +11,7 @@
 // Ditulis pakai SUPABASE_SERVICE_ROLE_KEY (bypass RLS), jadi tabel aman dari
 // akses publik lewat anon key.
 import { createClient } from '@supabase/supabase-js'
+import type { ZoneTouchState } from './mapping-touches'
 
 export type AlertState = {
   lastRegime?: string
@@ -20,8 +21,6 @@ export type AlertState = {
   lastLayakAt?: number
   lastLayakDir?: 'BULLISH' | 'BEARISH'
   seededAt?: number
-  mappingVisits?: string[]
-  mappingSignalAt?: number
 }
 
 const ROW_ID = 'xauusd'
@@ -135,4 +134,44 @@ export async function getLastAiAnalysis(): Promise<LastAiAnalysis | null> {
 export async function setLastAiAnalysis(v: LastAiAnalysis): Promise<void> {
   const c = client(); if (!c) return
   try { await c.from('terminal_alert_state').upsert({ id: AI_ROW_ID, state: v, updated_at: new Date().toISOString() }) } catch { /* gagal-diam */ }
+}
+
+type ZoneTouchRecord = { touches?: ZoneTouchState; lockUntil?: number }
+const ZONE_TOUCH_ROW_ID = 'xauusd_zone_touches'
+
+export async function withZoneTouchState<T>(
+  run: (previous: ZoneTouchState | undefined) => Promise<{ result: T; state: ZoneTouchState }>,
+): Promise<T | null> {
+  const c = client()
+  if (!c) throw new Error('Supabase service key belum diset')
+  const table = c.from('terminal_alert_state')
+  const { data, error } = await table.select('state,updated_at').eq('id', ZONE_TOUCH_ROW_ID).maybeSingle()
+  if (error) throw new Error(`Supabase read: ${error.message}`)
+  const previous = (data?.state ?? {}) as ZoneTouchRecord
+  const now = Date.now()
+  if ((previous.lockUntil ?? 0) > now) return null
+
+  const version = new Date(now).toISOString()
+  const locked: ZoneTouchRecord = { ...previous, lockUntil: now + 35_000 }
+  if (data) {
+    const claim = await table.update({ state: locked, updated_at: version })
+      .eq('id', ZONE_TOUCH_ROW_ID).eq('updated_at', data.updated_at).select('id').maybeSingle()
+    if (claim.error) throw new Error(`Supabase lock: ${claim.error.message}`)
+    if (!claim.data) return null
+  } else {
+    const claim = await table.insert({ id: ZONE_TOUCH_ROW_ID, state: locked, updated_at: version })
+    if (claim.error?.code === '23505') return null
+    if (claim.error) throw new Error(`Supabase lock: ${claim.error.message}`)
+  }
+
+  let touches = previous.touches
+  try {
+    const update = await run(touches)
+    touches = update.state
+    return update.result
+  } finally {
+    const saved = await table.update({ state: { touches }, updated_at: new Date().toISOString() })
+      .eq('id', ZONE_TOUCH_ROW_ID).eq('updated_at', version)
+    if (saved.error) throw new Error(`Supabase write: ${saved.error.message}`)
+  }
 }

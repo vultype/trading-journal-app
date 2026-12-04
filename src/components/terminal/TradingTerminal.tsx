@@ -24,7 +24,6 @@ import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type RankedZone } from '@/app/terminal/mapping/zones'
-import { MappingSetupLog } from '@/app/terminal/mapping/setup-log'
 import { advanceMappingSetup, type MappingSetup } from '@/app/terminal/mapping/setup-tracker'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
@@ -899,8 +898,8 @@ const mappingSteps = [
   { label: 'Posisi jalan', detail: 'Simulasi dimulai pada harga berikutnya. Progres dihitung dari harga mulai menuju TP dan berhenti saat target atau batas zona tersentuh.' },
 ]
 
-export function MappingOverallBias({ userId, zones, onFocusZone }: {
-  userId: string
+export function MappingOverallBias({ zones, onFocusZone, onTarget }: {
+  onTarget: (price: number | null) => void
   zones: RankedZone[]
   onFocusZone: (key: string) => void
 }) {
@@ -947,6 +946,8 @@ export function MappingOverallBias({ userId, zones, onFocusZone }: {
   const zoneKey = zone?.key
   const finished = tracking?.status === 'target' || tracking?.status === 'stopped'
   const position = tracking && 'entry' in tracking ? tracking : null
+  const activeTarget = finished ? null : position?.target ?? tracking?.plannedTarget ?? null
+  useEffect(() => { onTarget(activeTarget) }, [onTarget, activeTarget])
   const stage = position ? 3 : tracking?.status === 'confirmed' ? 2 : tracking?.status === 'touched' ? 1 : zone ? 0 : -1
   const detailStep = mappingSteps[inspectedStep ?? Math.max(stage, 0)]
   const positionSide = position?.zone.kind === 'demand' ? 'BUY' : 'SELL'
@@ -1081,19 +1082,30 @@ export function MappingOverallBias({ userId, zones, onFocusZone }: {
               ))}
             </div>}
           </section>
-          <dl className="mt-3 grid grid-cols-3 gap-2 text-xs">
-            {([['Makro', result.macro], ['Teknikal', result.tech], ['Sentimen', result.senti]] as const).map(([label, score]) => (
-              <div key={label} className="rounded-lg bg-white/[0.04] p-2">
-                <dt className="text-white/60">{label}</dt>
-                <dd className="mt-1 font-semibold tabular-nums">{score > 0 ? '+' : ''}{Math.round(score)}</dd>
-              </div>
-            ))}
-          </dl>
+          <section aria-labelledby="mapping-pillars" className="mt-4">
+            <h3 id="mapping-pillars" className="text-sm font-semibold">Faktor penggerak XAU/USD</h3>
+            <dl className="mt-2 grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
+              {([
+                ['Makro', result.macro, 'Dolar AS dan yield obligasi', !!(macro?.dollar || macro?.us10y || macro?.realyield)],
+                ['Teknikal', result.tech, 'Arah indikator M5, M15, H1', structureFresh && !!setup?.fresh],
+                ['Sentimen', result.senti, 'Selera risiko lintas aset', !!(cross.spy || cross.qqq || cross.vixy || cross.btc)],
+              ] as const).map(([label, score, source, available]) => {
+                const value = Math.round(score)
+                const tone = !available || value === 0 ? 'text-white/75' : value > 0 ? 'text-emerald-300' : 'text-red-300'
+                return <div key={label} className="rounded-lg border border-white/10 bg-white/[0.035] p-3">
+                  <dt className="text-xs font-semibold text-white/75">{label}</dt>
+                  <dd className={`mt-1 text-xl font-bold tabular-nums ${tone}`}>{available ? `${value > 0 ? '+' : ''}${value}` : '—'}</dd>
+                  <dd className={`mt-0.5 text-xs font-medium ${tone}`}>{!available ? 'Data belum tersedia' : value > 0 ? 'Mendukung emas' : value < 0 ? 'Menekan emas' : 'Netral'}</dd>
+                  <dd className="mt-1 text-[11px] text-white/60">{source}</dd>
+                </div>
+              })}
+            </dl>
+            <p className="mt-2 text-[11px] text-white/60">Skor arah dari −100 sampai +100.</p>
+          </section>
         </>
       ) : <p className="mt-2 text-sm text-white/60">Menunggu candle M5, M15, dan H1.</p>}
       
       </section>
-      <MappingSetupLog key={userId} userId={userId} completed={finished ? tracking : null} />
     </div>
   )
 }

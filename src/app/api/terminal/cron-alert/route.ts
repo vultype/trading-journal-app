@@ -1,12 +1,12 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
-import { scalpCandlesFresh, scalpMarketContext } from '@/lib/scalp-market-context'
-import { scalpSetup } from '@/lib/scalp-setup'
+import { rankedZones, type Candle, type ZoneTF } from '@/app/terminal/mapping/zones'
+import { trackZoneTouches } from '@/lib/mapping-touches'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, adxLabel, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
 import { sendTelegram, telegramConfigured } from '@/lib/telegram'
-import { getAlertState, setAlertState, alertStateConfigured, logPrediction, evaluateDuePredictions, type AlertState } from '@/lib/alert-state'
+import { getAlertState, setAlertState, alertStateConfigured, logPrediction, evaluateDuePredictions, withZoneTouchState, type AlertState } from '@/lib/alert-state'
 
 // ─────────────────────────────────────────────────────────────────────────
 // CRON NOTIFIKASI TELEGRAM — dipanggil berkala (mis. cron-job.org tiap 5 menit).
@@ -83,26 +83,74 @@ function fmtLayak(o: { price: number; conf: number; dir: string; adx: number; tf
   ].join('\n')
 }
 
+const touchTime = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
+
+async function notifyZoneTouches(chatId: string, sources: Record<ZoneTF, Promise<Candle[]>>, quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>) {
+  const [m5, m15, m30, h1, m1, quote] = await Promise.all([
+    sources.M5.catch(() => []), sources.M15.catch(() => []), sources.M30.catch(() => []), sources.H1.catch(() => []),
+    fetchCandles('M1').catch(() => []), quoteSource,
+  ])
+  const now = Date.now()
+  if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
+  const freshQuote = quote?.timestamp && quote.timestamp <= now + 5_000 && now - quote.timestamp < 45_000 ? quote : null
+  const latestM1 = m1.findLast(bar => bar.t + 60_000 <= now)
+  const candleTime = latestM1 ? latestM1.t + 60_000 : null
+  const freshCandle = candleTime !== null && now - candleTime < 90_000
+  const price = freshQuote?.price ?? (freshCandle ? latestM1?.c : undefined)
+  const observedAt = freshQuote?.timestamp ?? candleTime
+  if (!price || !observedAt) return { status: 'no_fresh_price', count: 0 }
+  const zones = rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, m5.at(-1)?.c ?? price, now)
+
+  const result = await withZoneTouchState(async previous => {
+    const { touches, state } = trackZoneTouches(previous, zones, m1, price, observedAt)
+    if (touches.length) {
+      const telegram = await sendTelegram([
+        '<b>Zona tersentuh · XAU/USD</b>',
+        ...touches.map(({ zone, at, wick }) =>
+          `• <b>${zone.label}</b> ${zone.low.toFixed(2)}–${zone.high.toFixed(2)} · ${touchTime.format(at)} WIB${wick ? ' (candle M1)' : ''}`),
+        `Harga terakhir ${price.toFixed(2)}`,
+        '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
+      ].join('\n'), chatId)
+      if (!telegram.ok) throw new Error(telegram.error ?? 'Telegram gagal mengirim')
+    }
+    return { result: { status: 'checked', count: touches.length }, state }
+  })
+  return result ?? { status: 'already_running', count: 0 }
+}
+
 export async function GET(req: Request) {
   const url = new URL(req.url)
   const provided = url.searchParams.get('key') || req.headers.get('x-cron-key') || ''
   const secret = process.env.CRON_SECRET
   if (!secret) return NextResponse.json({ error: 'CRON_SECRET belum diset' }, { status: 503 })
   if (provided !== secret) return NextResponse.json({ error: 'unauthorized' }, { status: 401 })
-  const mappingChat = process.env.MAPPING_TELEGRAM_CHAT_ID
+  const mappingChat = process.env.MAPPING_TELEGRAM_CHAT_ID?.trim() || process.env.TELEGRAM_CHAT_ID?.trim()
   const mappingEnabled = !!(mappingChat && process.env.TELEGRAM_BOT_TOKEN)
   if (!telegramConfigured() && !mappingEnabled) return NextResponse.json({ error: 'Telegram belum dikonfigurasi (TELEGRAM_BOT_TOKEN / TELEGRAM_CHAT_ID)' }, { status: 503 })
   if (!alertStateConfigured()) return NextResponse.json({ error: 'State store belum dikonfigurasi (SUPABASE_SERVICE_ROLE_KEY)' }, { status: 503 })
 
   try {
-    // 1) Ambil semua data real paralel
-    const [m5, m15, h1, quote, macroArr, cross] = await Promise.all([
-      fetchCandles('M5'), fetchCandles('M15'), fetchCandles('H1'),
-      fetchQuote().catch(() => null),
-      fetchMacro().catch((): MacroPoint[] => []),
-      fetchCross(),
-    ])
-    if (!m5.length || !m15.length || !h1.length) throw new Error('candle XAU/USD kosong')
+    const feeds = { M5: fetchCandles('M5'), M15: fetchCandles('M15'), H1: fetchCandles('H1') }
+    const quoteFeed = fetchQuote().catch(() => null)
+    const mappingCheck = mappingEnabled && mappingChat
+      ? notifyZoneTouches(mappingChat, { ...feeds, M30: fetchCandles('M30') }, quoteFeed)
+          .catch((error: unknown) => ({ status: 'error', count: 0, error: error instanceof Error ? error.message : 'Zona gagal diperiksa' }))
+      : Promise.resolve({ status: 'not_configured', count: 0 })
+    const marketData = telegramConfigured() ? Promise.all([
+      feeds.M5, feeds.M15, feeds.H1, quoteFeed,
+      fetchMacro().catch((): MacroPoint[] => []), fetchCross(),
+    ] as const).catch(() => null) : null
+    const mapping = await mappingCheck
+    const sent: string[] = mapping.count ? ['mapping_zone_touch'] : []
+    const response = (body: Record<string, unknown>) => NextResponse.json(
+      { ok: mapping.status !== 'error', ...body, sent, mapping },
+      { status: mapping.status === 'error' ? 502 : 200 },
+    )
+    if (!marketData) return response({})
+    const analysisData = await marketData
+    if (!analysisData) return response({ skipped: 'analysis_feed_unavailable' })
+    const [m5, m15, h1, quote, macroArr, cross] = analysisData
+    if (!m5.length || !m15.length || !h1.length) return response({ skipped: 'insufficient_candles' })
 
     // 2) Hitung sinyal — sama persis dengan dashboard (volume placeholder = 1, seperti UI)
     const toCandles = (arr: { o: number; h: number; l: number; c: number; t: number }[]) => arr.map(c => ({ ...c, v: 1 }))
@@ -111,7 +159,7 @@ export async function GET(req: Request) {
     const macro = macroArr.length ? Object.fromEntries(macroArr.map(p => [p.key, p])) : null
     const usOpen = usMarketOpen(now)
     const riskOn = riskOnScore(cross, usOpen)
-    if (Object.values(tf).some(frame => frame.candles.length < 35)) return NextResponse.json({ ok: true, skipped: 'insufficient_candles' })
+    if (Object.values(tf).some(frame => frame.candles.length < 35)) return response({ skipped: 'insufficient_candles' })
     const sc = scores(tf, macro, null, riskOn, usOpen ? cross.uup?.changePct ?? null : null)   // newsScore null → senti dari risk-on (sama dgn dashboard saat AI belum jalan)
     const conf = confluence(tf)
     const adx = tf.M15.adx
@@ -128,18 +176,18 @@ export async function GET(req: Request) {
     // #7 guard pasar tutup: candle M5 terbaru lebih tua dari 15 menit → jangan kirim alert dari data mati
     const lastCandleT = m5.length ? m5[m5.length - 1].t : 0
     if (lastCandleT && now - lastCandleT > 15 * 60_000) {
-      return NextResponse.json({ ok: true, skipped: 'market_closed', ageMin: Math.round((now - lastCandleT) / 60_000) })
+      return response({ skipped: 'market_closed', ageMin: Math.round((now - lastCandleT) / 60_000) })
     }
 
     // #8 kalibrasi: catat kesimpulan sekarang + evaluasi kesimpulan lama (gagal-diam bila tabel belum ada)
     await logPrediction({ dir: sc.label, confidence: sc.confidence, price, regime: regime.label })
     await evaluateDuePredictions(price)
 
-    // News Guard: di sekitar rilis USD berdampak tinggi, TAHAN alert (kalibrasi tetap dicatat).
+    // News Guard hanya menahan alert analisis. Alert sentuhan zona sudah diproses.
     // State sengaja TIDAK di-update supaya rising-edge trending tetap terkirim setelah guard lewat.
     const guard = await newsGuardActive(now)
     if (guard.active) {
-      return NextResponse.json({ ok: true, skipped: 'news_guard', event: guard.event, minutes: guard.minutes, regime: regime.label, confidence: sc.confidence })
+      return response({ skipped: 'news_guard', event: guard.event, minutes: guard.minutes, regime: regime.label, confidence: sc.confidence })
     }
 
     const trending = regime.phase === 'trending'
@@ -149,43 +197,6 @@ export async function GET(req: Request) {
 
     // 3) State sebelumnya
     const prev: AlertState = (await getAlertState()) ?? {}
-    const sent: string[] = []
-
-    let mappingVisits = prev.mappingVisits ?? []
-    let mappingSignalAt = prev.mappingSignalAt
-    if (mappingEnabled && quote?.timestamp && quote.timestamp <= now + 5_000 && now - quote.timestamp < 45_000 && quote.marketState !== 'closed') {
-      const context = scalpMarketContext(tf)
-      const input = {
-        m5, m1: [] as typeof m5, now, price, atr: tf.M5.atr, direction: context.bias.direction,
-        regime: context.regime.phase, confirmation: context.confirmation,
-        blocked: scalpCandlesFresh(tf, now) ? undefined : 'Feed belum segar',
-      }
-      const watch = scalpSetup(input)
-      const zone = watch.zone
-      const id = zone ? `${zone.kind}:${m5[zone.index]?.t}` : ''
-      const threshold = Math.max(.5, tf.M5.atr * .25)
-      if (!zone || zone.distance > threshold * 1.5) mappingVisits = []
-      if (zone && watch.ready) {
-        const m1 = await fetchCandles('M1').catch(() => [])
-        const setup = scalpSetup({ ...input, m1 })
-        const notifySignal = setup.signaled && setup.triggerAt !== mappingSignalAt
-        if (notifySignal || !mappingVisits.includes(id)) {
-          const result = await sendTelegram([
-            '<b>Datalitiq Mapping · XAU/USD</b>',
-            notifySignal ? 'Sinyal · Pemicu M1 terkonfirmasi' : 'Siap · Harga mendekati zona M5',
-            `Bias M15 ${input.direction} · ${zone.kind} ${zone.low.toFixed(2)}–${zone.high.toFixed(2)}`,
-            `Harga ${price.toFixed(2)} · Jarak ${zone.distance.toFixed(2)} poin`,
-            '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
-          ].join('\n'), mappingChat)
-          if (result.ok) {
-            mappingVisits = [id]
-            if (notifySignal) mappingSignalAt = setup.triggerAt
-            sent.push(notifySignal ? 'mapping_signal_m1' : 'mapping')
-          }
-        }
-      }
-    }
-
     // Run pertama (belum ada state): kirim konfirmasi aktif + seed, jangan blast sinyal lama
     if (!prev.seededAt) {
       if (telegramConfigured()) await sendTelegram([
@@ -195,11 +206,11 @@ export async function GET(req: Request) {
         ``,
         `Kondisi saat ini: <b>${regime.label}</b> · Confidence ${sc.confidence}% · Harga $${price.toFixed(2)}`,
       ].join('\n'))
-      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now, mappingVisits, mappingSignalAt })
-      return NextResponse.json({ ok: true, seeded: true, sent, regime: regime.label, confidence: sc.confidence })
+      await setAlertState({ lastRegime: regime.label, trendingActive: trending, lastTrendingAt: trending ? now : undefined, layakActive: layak, lastLayakAt: layak ? now : undefined, lastLayakDir: layakDir ?? undefined, seededAt: now })
+      return response({ seeded: true, regime: regime.label, confidence: sc.confidence })
     }
 
-    const next: AlertState = { ...prev, lastRegime: regime.label, mappingVisits, mappingSignalAt }
+    const next: AlertState = { ...prev, lastRegime: regime.label }
 
     // 4a) Notif TRENDING — rising edge + cooldown
     if (telegramConfigured() && trending && !prev.trendingActive && (now - (prev.lastTrendingAt ?? 0) > TRENDING_COOLDOWN)) {
@@ -222,7 +233,7 @@ export async function GET(req: Request) {
     next.layakActive = layak
 
     await setAlertState(next)
-    return NextResponse.json({ ok: true, sent, regime: regime.label, confidence: sc.confidence, trending, layak, dir: sc.label, adx: +adx.toFixed(1) })
+    return response({ regime: regime.label, confidence: sc.confidence, trending, layak, dir: sc.label, adx: +adx.toFixed(1) })
   } catch (err) {
     return NextResponse.json({ error: err instanceof Error ? err.message : 'gagal' }, { status: 502 })
   }
