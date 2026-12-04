@@ -3,8 +3,8 @@ import type { ZoneTouchState } from './mapping-touches'
 import { scalpFrameFresh, structureDirection } from './scalp-market-context'
 import { computeTF, type Candle } from './terminal-signal'
 
-export type MarketRegimeStatus = 'sideways' | 'bullish' | 'bearish'
-export type ObservedRegime = { status: MarketRegimeStatus; closedAt: number }
+export type MarketRegimeStatus = 'sideways' | 'transition' | 'bullish' | 'bearish'
+export type ObservedRegime = { status: MarketRegimeStatus; closedAt: number; afterSideways?: boolean }
 type Alert =
   | { type: 'touch'; zone: RankedZone; at: number; wick: boolean; aligned: ('M15' | 'M5')[] }
   | { type: 'regime'; status: 'bullish' | 'bearish'; at: number }
@@ -24,10 +24,12 @@ export function matchingTouchStructures(zone: RankedZone, bars: Record<'M15' | '
 
 export function mappingRegimeTransition(previous?: ObservedRegime, current?: ObservedRegime): { regime: ObservedRegime | undefined; alert?: Alert } {
   if (!current || (previous && current.closedAt <= previous.closedAt)) return { regime: previous }
+  const afterSideways = previous?.status === 'sideways' || previous?.afterSideways === true
+  const { status } = current
+  const trending = status === 'bullish' || status === 'bearish'
   return {
-    regime: current,
-    alert: previous?.status === 'sideways' && current.status !== 'sideways'
-      ? { type: 'regime', status: current.status, at: current.closedAt } : undefined,
+    regime: { ...current, afterSideways: current.status === 'transition' && afterSideways },
+    alert: afterSideways && trending ? { type: 'regime', status, at: current.closedAt } : undefined,
   }
 }
 

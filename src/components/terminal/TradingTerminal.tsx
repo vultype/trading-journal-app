@@ -903,9 +903,10 @@ const mappingSteps = [
 
 const emptyRegimeZones: RankedZone[] = []
 
-export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles, onSidewaysHold }: {
+export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles, marketRegime, onOpenM15Chart }: {
   regimeCandles: MappingCandle[]
-  onSidewaysHold: (hold: boolean | null) => void
+  marketRegime: ReturnType<typeof m15MarketRegime>
+  onOpenM15Chart: () => void
   onTarget: (price: number | null) => void
   zones: RankedZone[]
   onFocusZone: (key: string) => void
@@ -930,17 +931,18 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
   const structureFresh = !!tf && scalpCandlesFresh(tf, now, ['M15', 'H1'])
   const guard = calendar.find(event => event.impact === 'High' && Math.abs(now - event.time) <= 30 * 60_000)
   const sideways = structureFresh ? context?.sideways : undefined
-  const m15Close = now - now % BAR_MS.M15
-  const regimeFrame = useMemo(() => computeTF(regimeCandles.map(bar => ({ ...bar, v: 1 })), BAR_MS.M15, m15Close), [regimeCandles, m15Close])
-  const marketRegime = useMemo(() => m15MarketRegime(regimeFrame, now), [regimeFrame, now])
   const regimeRange = marketRegime?.range ?? null
   const regimeStatus = marketRegime?.status
-  const sidewaysHold = marketRegime ? regimeStatus === 'sideways' : null
+  const sidewaysHold = regimeStatus === 'sideways' || regimeStatus === 'transition'
+  const lastM15 = regimeCandles.at(-1)
+  const openM15 = lastM15 && marketRegime && lastM15.t === marketRegime.closedAt && now < lastM15.t + BAR_MS.M15 ? lastM15 : null
+  const openBeyondRange = openM15 && regimeRange && (openM15.c < regimeRange.low || openM15.c > regimeRange.high)
+    ? `Candle berjalan ${openM15.c < regimeRange.low ? 'di bawah' : 'di atas'} range · ${f2(openM15.c)}`
+    : null
   const regimeColor = regimeStatus === 'bullish' ? 'text-emerald-200' :
-    regimeStatus === 'bearish' ? 'text-red-200' : regimeStatus === 'sideways' ? 'text-amber-200' : 'text-white/70'
+    regimeStatus === 'bearish' ? 'text-red-200' : sidewaysHold ? 'text-amber-200' : 'text-white/70'
   const regimeLabel = regimeStatus === 'bullish' ? 'Bullish' : regimeStatus === 'bearish' ? 'Bearish' :
-    regimeStatus === 'sideways' ? 'Sideways' : 'Menunggu data M15'
-  useEffect(() => { onSidewaysHold(sidewaysHold) }, [onSidewaysHold, sidewaysHold])
+    regimeStatus === 'sideways' ? 'Sideways' : regimeStatus === 'transition' ? 'Transisi' : 'Menunggu data M15'
   const quote = live.data?.quoteTime
   const setup = live.data && context
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
@@ -1120,7 +1122,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
       <section id="mapping-regime" aria-labelledby="mapping-regime-title" className={`scroll-mt-24 space-y-3 rounded-2xl border p-4 sm:p-6 ${mappingStyles.panel} ${sidewaysHold ? 'border-amber-300/35' : ''}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 id="mapping-regime-title" className="flex items-center gap-2 text-base font-semibold"><Waves size={18} aria-hidden="true" className={regimeColor} /> Regime Market</h2>
-          <span className="rounded-full border border-white/15 px-2.5 py-1 text-xs text-white/75">Candle M15 tertutup</span>
+          <span className="rounded-full border border-white/15 px-2.5 py-1 text-xs text-white/75">M15{marketRegime && ` · Tutup ${updateTime(marketRegime.closedAt)} WIB`}</span>
         </div>
         <div role="status">
           <p className={`text-2xl font-semibold ${regimeColor}`}>{regimeLabel}</p>
@@ -1131,7 +1133,9 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
             <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas bawah</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(regimeRange.low)}</dd></div>
             <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas atas</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(regimeRange.high)}</dd></div>
           </dl>
-          <MappingChart compact timeframe="M15" candles={regimeFrame.candles} range={regimeRange} target={null} zones={emptyRegimeZones} />
+          {openBeyondRange && <p className="text-sm text-amber-200">{openBeyondRange}</p>}
+          <MappingChart compact timeframe="M15" candles={regimeCandles} range={regimeRange} target={null} zones={emptyRegimeZones} />
+          <button type="button" onClick={onOpenM15Chart} className={`${mappingStyles.control} min-h-11 rounded-xl border border-white/15 px-3 text-sm text-white/85 hover:bg-white/10`}>Buka M15 di Chart Zona</button>
         </>}
       </section>
       <section id="mapping-fomo" aria-labelledby="mapping-price-status" className={`scroll-mt-24 rounded-2xl p-4 sm:p-6 ${mappingStyles.panel}`}>
@@ -1175,7 +1179,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
       <h2 className="flex items-center gap-2 text-base font-semibold text-white"><BarChart3 size={17} aria-hidden="true" className="text-emerald-200" /> Ringkasan Market</h2>
       {result ? (
         <>
-          <div className="mt-4"><span className="text-xs text-white/60">Bias Struktur M15</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
+          <div className="mt-4"><span className="text-xs text-white/60">{sidewaysHold && direction !== 'NETRAL' ? 'Bias struktur terakhir · M15' : 'Bias Struktur M15'}</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
           <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
             {[
               ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],

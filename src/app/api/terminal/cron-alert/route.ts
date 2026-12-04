@@ -52,7 +52,7 @@ async function notifyMapping(
 
   const result = await withZoneTouchState<{ status: 'checked' | 'error'; count: number; pending: number; error?: string }>(async previous => {
     const { regime, alert } = mappingRegimeTransition(previous?.regimeM15, marketRegime ? {
-      status: marketRegime.status, closedAt: frameM15.candles.at(-1)!.t + 900_000,
+      status: marketRegime.status, closedAt: marketRegime.closedAt,
     } : undefined)
     const zones = price ? rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, m5.at(-1)?.c ?? price, now) : []
     const { touches, state } = price && observedAt

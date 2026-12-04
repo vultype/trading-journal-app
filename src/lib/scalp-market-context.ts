@@ -103,14 +103,24 @@ function m15RegimeStrength(m15: TFData) {
 
 export function m15MarketRegime(m15: TFData, now: number) {
   if (!scalpFrameFresh(m15, 'M15', now)) return null
+  const closedAt = m15.candles.at(-1)!.t + DURATION.M15
   const trend = m15RegimeStrength(m15)
   const structure = structureDirection(m15)
   const directional = trend.phase === 'trending' && structure !== 'NETRAL' && trend.dir.toUpperCase() === structure
-  if (directional) return { status: trend.dir === 'bullish' ? 'bullish' as const : 'bearish' as const, detail: m15.structure.detail, range: null }
+  const sideways = mappingSideways(m15, 'ranging')
+  if (sideways.range && !sideways.breakout) {
+    return { status: 'sideways' as const, detail: sideways.detail, range: sideways.range, closedAt }
+  }
+  if (directional && (!sideways.breakout || (sideways.breakout === 'up') === (trend.dir === 'bullish'))) {
+    return { status: trend.dir === 'bullish' ? 'bullish' as const : 'bearish' as const, detail: m15.structure.detail, range: null, closedAt }
+  }
   return {
-    status: 'sideways' as const,
-    detail: trend.phase === 'trending' ? 'Kekuatan tren terdeteksi, struktur swing belum searah.' : trend.desc,
-    range: mappingSideways(m15, 'ranging').range,
+    status: 'transition' as const,
+    detail: sideways.breakout
+      ? `Candle M15 ditutup ${sideways.breakout === 'up' ? 'di atas' : 'di bawah'} range. Arah tren masih menunggu konfirmasi.`
+      : 'Tren dan range M15 belum terkonfirmasi.',
+    range: sideways.range,
+    closedAt,
   }
 }
 

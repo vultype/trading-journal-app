@@ -129,7 +129,7 @@ export function MappingChart({ timeframe, target, candles, zones, selectedKey, r
     const atLatest = !range || range.to >= previous.length - 2
     series.setData(rows)
     if (!previous.length && scale && rows.length) scale.setVisibleLogicalRange(latestWindow(rows.length, scale.width()))
-    else if (range) {
+    else if (range && previous.length) {
       const dropped = rows.findIndex(row => row.time === previous[0].time) === -1
         ? Math.max(0, previous.findIndex(row => row.time === rows[0]?.time)) : 0
       const shift = atLatest ? rows.length - previous.length : -dropped

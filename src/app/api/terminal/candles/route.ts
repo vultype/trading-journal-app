@@ -17,7 +17,8 @@ const ALLOWED_SYMBOLS = new Set([
 ])
 const cache = new Map<string, { data: Awaited<ReturnType<typeof fetchCandles>>; at: number }>()
 // TF besar (H4/D1) berubah lambat → cache lebih lama biar hemat kredit.
-const ttl = (tf: TF, symbol: string) => (symbol === 'XAU/USD' && tf === 'M1' ? 10_000 : tf === 'M5' && symbol === 'XAU/USD' ? 5_000 : ttlForTimeframe(tf))
+const xauTtl: Partial<Record<TF, number>> = { M1: 10_000, M5: 5_000, M15: 15_000 }
+const ttl = (tf: TF, symbol: string) => (symbol === 'XAU/USD' ? xauTtl[tf] : undefined) ?? ttlForTimeframe(tf)
 const ttlForTimeframe = (tf: TF) => (tf === 'D1' ? 30 * 60_000 : tf === 'H4' ? 10 * 60_000 : 45_000)
 
 export async function GET(req: Request) {

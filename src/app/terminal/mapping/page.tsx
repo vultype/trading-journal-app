@@ -7,6 +7,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
 import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
+import { m15MarketRegime } from '@/lib/scalp-market-context'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
 import styles from './mapping.module.css'
@@ -78,7 +79,7 @@ export default function MappingPage() {
   const router = useRouter()
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
-  const [sidewaysHold, setSidewaysHold] = useState<boolean | null>(null)
+  const [now, setNow] = useState(Date.now)
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
   const [filter, setFilter] = useState<'nearest' | 'all' | 'base' | 'flip'>('nearest')
@@ -135,7 +136,7 @@ export default function MappingPage() {
         pending.delete(tf)
       }
     }
-    const refreshContext = () => contextTimeframes.forEach(tf => void refresh(tf))
+    const refreshContext = () => { void refresh('M30'); void refresh('H1') }
     const selectedNeedsFeed = chartTimeframe !== 'M5' && !contextTimeframes.some(tf => tf === chartTimeframe)
     const refreshFast = () => {
       void refresh('M5')
@@ -146,10 +147,29 @@ export default function MappingPage() {
       if (selectedNeedsFeed && chartTimeframe !== 'M1') void refresh(chartTimeframe)
     }
     refreshFast()
+    void refresh('M15')
     refreshSlow()
-    const interval = setInterval(() => { if (!document.hidden) refreshFast() }, 6_000)
+    const interval = setInterval(() => {
+      if (document.hidden) return
+      setNow(Date.now())
+      refreshFast()
+    }, 6_000)
+    const regimeInterval = setInterval(() => { if (!document.hidden) void refresh('M15') }, 15_000)
+    const resume = () => {
+      if (document.hidden) return
+      setNow(Date.now())
+      refreshFast()
+      void refresh('M15')
+    }
+    document.addEventListener('visibilitychange', resume)
     const contextInterval = setInterval(() => { if (!document.hidden) refreshSlow() }, 60_000)
-    return () => { controller.abort(); clearInterval(interval); clearInterval(contextInterval) }
+    return () => {
+      controller.abort()
+      clearInterval(interval)
+      clearInterval(regimeInterval)
+      clearInterval(contextInterval)
+      document.removeEventListener('visibilitychange', resume)
+    }
   }, [userId, chartTimeframe])
 
   const candles = feeds.M5 ?? emptyCandles
@@ -160,7 +180,16 @@ export default function MappingPage() {
   const m30 = useMemo(() => summarize(feeds.M30 ?? emptyCandles, 1_800_000), [feeds.M30])
   const h1 = useMemo(() => summarize(feeds.H1 ?? emptyCandles, 3_600_000), [feeds.H1])
   const topDown = topDownDirection(h1?.structure, m30?.structure, m15?.structure, m5?.structure)
-  const marketTone = sidewaysHold ? 'neutral' : topDown.tone
+  const regimeCandles = feeds.M15 ?? emptyCandles
+  const m15Close = now - now % 900_000
+  const m15Frame = useMemo(() => computeTF(regimeCandles.map(bar => ({ ...bar, v: 1 })), 900_000, m15Close), [regimeCandles, m15Close])
+  const marketRegime = useMemo(() => m15MarketRegime(m15Frame, now), [m15Frame, now])
+  const sidewaysHold = marketRegime?.status === 'sideways'
+  const marketTone = sidewaysHold || marketRegime?.status === 'transition' ? 'neutral' : topDown.tone
+  const openM15Chart = () => {
+    setChartTimeframe('M15')
+    document.getElementById('mapping-chart')?.scrollIntoView({ block: 'start' })
+  }
   if (loading || !userId) return <div className="p-6">Memeriksa sesi…</div>
   const last = candles.at(-1)
   const error = errors.M5
@@ -202,7 +231,7 @@ export default function MappingPage() {
         </nav>
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} regimeCandles={feeds.M15 ?? emptyCandles} onSidewaysHold={setSidewaysHold} onFocusZone={(key) => {
+        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} regimeCandles={regimeCandles} marketRegime={marketRegime} onOpenM15Chart={openM15Chart} onFocusZone={(key) => {
           setFilter('all')
           setSelected(key)
           const zone = zones.find(zone => zone.key === key)
@@ -270,7 +299,7 @@ export default function MappingPage() {
               </div>
             </div>
             {chartCandles.length > 0 ? (
-              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
+              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={chartTimeframe === 'M15' ? marketRegime?.range ?? null : null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
             ) : <p role="status" className="grid min-h-[430px] place-items-center rounded-xl border border-white/10 text-sm text-white/65">
               {errors[chartTimeframe] ? `Candle ${chartTimeframe} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTimeframe}…`}
             </p>}
