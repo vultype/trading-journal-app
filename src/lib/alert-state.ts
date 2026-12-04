@@ -11,7 +11,7 @@
 // Ditulis pakai SUPABASE_SERVICE_ROLE_KEY (bypass RLS), jadi tabel aman dari
 // akses publik lewat anon key.
 import { createClient } from '@supabase/supabase-js'
-import type { ZoneTouchState } from './mapping-touches'
+import type { MappingAlertState } from './mapping-alert-flow'
 
 export type AlertState = {
   lastRegime?: string
@@ -136,11 +136,11 @@ export async function setLastAiAnalysis(v: LastAiAnalysis): Promise<void> {
   try { await c.from('terminal_alert_state').upsert({ id: AI_ROW_ID, state: v, updated_at: new Date().toISOString() }) } catch { /* gagal-diam */ }
 }
 
-type ZoneTouchRecord = { touches?: ZoneTouchState; lockUntil?: number }
+type ZoneTouchRecord = { touches?: MappingAlertState; lockUntil?: number }
 const ZONE_TOUCH_ROW_ID = 'xauusd_zone_touches'
 
 export async function withZoneTouchState<T>(
-  run: (previous: ZoneTouchState | undefined) => Promise<{ result: T; state: ZoneTouchState }>,
+  run: (previous: MappingAlertState | undefined) => Promise<{ result: T; state: MappingAlertState }>,
 ): Promise<T | null> {
   const c = client()
   if (!c) throw new Error('Supabase service key belum diset')

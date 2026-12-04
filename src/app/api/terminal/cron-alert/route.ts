@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
 import { rankedZones, type Candle, type ZoneTF } from '@/app/terminal/mapping/zones'
 import { trackZoneTouches } from '@/lib/mapping-touches'
+import { advanceMappingAlerts, formatMappingAlert } from '@/lib/mapping-alert-flow'
+import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, confluence, regimeOf, efficiencyRatio, adxLabel, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
@@ -29,7 +31,7 @@ const NEWS_GUARD_MS = 30 * 60_000 // News Guard: ±30 menit di sekitar rilis USD
 // Cek apakah SEKARANG berada dalam jendela rilis USD High-impact (ForexFactory mingguan).
 async function newsGuardActive(now: number): Promise<{ active: boolean; event?: string; minutes?: number }> {
   try {
-    const res = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', { cache: 'no-store', headers: { 'User-Agent': 'Mozilla/5.0 (DatalitiqTerminal)' } })
+    const res = await fetch('https://nfs.faireconomy.media/ff_calendar_thisweek.json', { cache: 'no-store', signal: AbortSignal.timeout(3_000), headers: { 'User-Agent': 'Mozilla/5.0 (DatalitiqTerminal)' } })
     if (!res.ok) return { active: false }
     const j = (await res.json()) as { title?: string; country?: string; date?: string; impact?: string }[]
     for (const e of j) {
@@ -83,12 +85,25 @@ function fmtLayak(o: { price: number; conf: number; dir: string; adx: number; tf
   ].join('\n')
 }
 
-const touchTime = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
+const toCandles = (bars: Candle[]) => bars.map(bar => ({ ...bar, v: 1 }))
 
-async function notifyZoneTouches(chatId: string, sources: Record<ZoneTF, Promise<Candle[]>>, quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>) {
-  const [m5, m15, m30, h1, m1, quote] = await Promise.all([
+function computeFrames(m5: Candle[], m15: Candle[], h1: Candle[], now: number): Record<TF, TFData> {
+  return {
+    M5: computeTF(toCandles(m5), 300_000, now),
+    M15: computeTF(toCandles(m15), 900_000, now),
+    H1: computeTF(toCandles(h1), 3_600_000, now),
+  }
+}
+
+async function notifyMapping(
+  chatId: string,
+  sources: Record<ZoneTF, Promise<Candle[]>>,
+  quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>,
+  guardSource: ReturnType<typeof newsGuardActive>,
+) {
+  const [m5, m15, m30, h1, m1, quote, guard] = await Promise.all([
     sources.M5.catch(() => []), sources.M15.catch(() => []), sources.M30.catch(() => []), sources.H1.catch(() => []),
-    fetchCandles('M1').catch(() => []), quoteSource,
+    fetchCandles('M1').catch(() => []), quoteSource, guardSource,
   ])
   const now = Date.now()
   if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
@@ -101,19 +116,43 @@ async function notifyZoneTouches(chatId: string, sources: Record<ZoneTF, Promise
   if (!price || !observedAt) return { status: 'no_fresh_price', count: 0 }
   const zones = rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, m5.at(-1)?.c ?? price, now)
 
-  const result = await withZoneTouchState(async previous => {
+  const frames = [m5, m15, h1].every(bars => bars.length >= 35) ? computeFrames(m5, m15, h1, now) : null
+  const context = frames && scalpCandlesFresh(frames, now) ? scalpMarketContext(frames) : null
+  const fallbackLevels = swingLevels(toCandles(m15.filter(bar => bar.t + 900_000 <= now)))
+
+  const result = await withZoneTouchState<{ status: 'checked' | 'error'; count: number; pending: number; error?: string }>(async previous => {
     const { touches, state } = trackZoneTouches(previous, zones, m1, price, observedAt)
-    if (touches.length) {
-      const telegram = await sendTelegram([
-        '<b>Zona tersentuh · XAU/USD</b>',
-        ...touches.map(({ zone, at, wick }) =>
-          `• <b>${zone.label}</b> ${zone.low.toFixed(2)}–${zone.high.toFixed(2)} · ${touchTime.format(at)} WIB${wick ? ' (candle M1)' : ''}`),
-        `Harga terakhir ${price.toFixed(2)}`,
-        '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',
-      ].join('\n'), chatId)
-      if (!telegram.ok) throw new Error(telegram.error ?? 'Telegram gagal mengirim')
+    const fresh = !previous || observedAt >= previous.observedAt
+    const { setups, events } = fresh ? advanceMappingAlerts(previous?.setups ?? [], {
+      touches, zones, m1, price, observedAt, now, liveQuote: !!freshQuote, context, guard: guard.active, fallbackLevels,
+    }) : { setups: previous.setups ?? [], events: [] }
+    const pending = [...(previous?.pending ?? []), ...events].filter(event =>
+      event.stage !== 'entry' || (now - event.at < 90_000 &&
+        setups.some(setup => setup.zone.key === event.zone.key && setup.entryAt === event.at)),
+    )
+
+    const header = '<b>Datalitiq Mapping · XAU/USD</b>'
+    const footer = '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>'
+    const batch: string[] = []
+    let length = header.length + footer.length
+    for (const event of pending) {
+      const message = formatMappingAlert(event)
+      if (length + message.length + 4 > 3800) break
+      batch.push(message)
+      length += message.length + 4
     }
-    return { result: { status: 'checked', count: touches.length }, state }
+
+    if (batch.length) {
+      const telegram = await sendTelegram([header, ...batch, footer].join('\n\n'), chatId)
+      if (!telegram.ok) return {
+        result: { status: 'error', count: 0, error: telegram.error ?? 'Telegram gagal mengirim', pending: pending.length },
+        state: { ...state, setups, pending },
+      }
+    }
+    return {
+      result: { status: 'checked', count: batch.length, pending: pending.length - batch.length },
+      state: { ...state, setups, pending: pending.slice(batch.length) },
+    }
   })
   return result ?? { status: 'already_running', count: 0 }
 }
@@ -132,8 +171,9 @@ export async function GET(req: Request) {
   try {
     const feeds = { M5: fetchCandles('M5'), M15: fetchCandles('M15'), H1: fetchCandles('H1') }
     const quoteFeed = fetchQuote().catch(() => null)
+    const guardFeed = newsGuardActive(Date.now())
     const mappingCheck = mappingEnabled && mappingChat
-      ? notifyZoneTouches(mappingChat, { ...feeds, M30: fetchCandles('M30') }, quoteFeed)
+      ? notifyMapping(mappingChat, { ...feeds, M30: fetchCandles('M30') }, quoteFeed, guardFeed)
           .catch((error: unknown) => ({ status: 'error', count: 0, error: error instanceof Error ? error.message : 'Zona gagal diperiksa' }))
       : Promise.resolve({ status: 'not_configured', count: 0 })
     const marketData = telegramConfigured() ? Promise.all([
@@ -141,7 +181,7 @@ export async function GET(req: Request) {
       fetchMacro().catch((): MacroPoint[] => []), fetchCross(),
     ] as const).catch(() => null) : null
     const mapping = await mappingCheck
-    const sent: string[] = mapping.count ? ['mapping_zone_touch'] : []
+    const sent: string[] = mapping.count ? ['mapping_setup_flow'] : []
     const response = (body: Record<string, unknown>) => NextResponse.json(
       { ok: mapping.status !== 'error', ...body, sent, mapping },
       { status: mapping.status === 'error' ? 502 : 200 },
@@ -153,9 +193,8 @@ export async function GET(req: Request) {
     if (!m5.length || !m15.length || !h1.length) return response({ skipped: 'insufficient_candles' })
 
     // 2) Hitung sinyal — sama persis dengan dashboard (volume placeholder = 1, seperti UI)
-    const toCandles = (arr: { o: number; h: number; l: number; c: number; t: number }[]) => arr.map(c => ({ ...c, v: 1 }))
     const now = Date.now()
-    const tf: Record<TF, TFData> = { M5: computeTF(toCandles(m5), 300_000, now), M15: computeTF(toCandles(m15), 900_000, now), H1: computeTF(toCandles(h1), 3_600_000, now) }
+    const tf = computeFrames(m5, m15, h1, now)
     const macro = macroArr.length ? Object.fromEntries(macroArr.map(p => [p.key, p])) : null
     const usOpen = usMarketOpen(now)
     const riskOn = riskOnScore(cross, usOpen)
@@ -183,9 +222,9 @@ export async function GET(req: Request) {
     await logPrediction({ dir: sc.label, confidence: sc.confidence, price, regime: regime.label })
     await evaluateDuePredictions(price)
 
-    // News Guard hanya menahan alert analisis. Alert sentuhan zona sudah diproses.
+    // News Guard menahan status entry dan alert analisis. Sentuhan dan konfirmasi arah tetap dipantau.
     // State sengaja TIDAK di-update supaya rising-edge trending tetap terkirim setelah guard lewat.
-    const guard = await newsGuardActive(now)
+    const guard = await guardFeed
     if (guard.active) {
       return response({ skipped: 'news_guard', event: guard.event, minutes: guard.minutes, regime: regime.label, confidence: sc.confidence })
     }

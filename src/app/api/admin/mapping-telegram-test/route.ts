@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   const { data: { user } } = await supabase.auth.getUser(token)
   if (!user?.email || user.email !== ADMIN_EMAIL) return NextResponse.json({ ok: false }, { status: 403 })
 
-  const chat = process.env.MAPPING_TELEGRAM_CHAT_ID
+  const chat = process.env.MAPPING_TELEGRAM_CHAT_ID?.trim() || process.env.TELEGRAM_CHAT_ID?.trim()
   if (!chat || !process.env.TELEGRAM_BOT_TOKEN) return NextResponse.json({ ok: false }, { status: 503 })
   const result = await sendTelegram(
     '<b>DEMO · Datalitiq Mapping</b>\nTes notifikasi Telegram XAU/USD M5. Tidak ada sinyal pasar pada pesan ini.\n<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>',

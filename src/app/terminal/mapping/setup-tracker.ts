@@ -12,8 +12,9 @@ export type MappingSetup =
   | CompletedMappingSetup
 
 const minute = 60_000
+export const mappingSetupWindow = 5 * minute
 
-function planTarget(zone: SetupZone, quote: number, zones: SetupZone[], fallbackLevels: { highs: number[]; lows: number[] }) {
+export function planTarget(zone: SetupZone, quote: number, zones: SetupZone[], fallbackLevels: { highs: number[]; lows: number[] }) {
   const buy = zone.kind === 'demand'
   const beyondEntry = (level: number) => buy ? level > quote : level < quote
   const opposite = zones.filter(candidate => candidate.kind !== zone.kind)
@@ -53,7 +54,7 @@ export function advanceMappingSetup(
   const buy = previous.zone.kind === 'demand'
   const aligned = direction === (buy ? 'BULLISH' : 'BEARISH')
   const stop = buy ? previous.zone.low : previous.zone.high
-  if (now - previous.touchedAt >= 5 * minute || (buy ? quote < stop : quote > stop)) return null
+  if (now - previous.touchedAt >= mappingSetupWindow || (buy ? quote < stop : quote > stop)) return null
   if (previous.plannedTarget !== undefined && (buy ? quote >= previous.plannedTarget : quote <= previous.plannedTarget)) return null
   if (previous.status === 'confirmed') {
     if (!allowEntry || !aligned || now - previous.confirmedAt >= 90_000) {
@@ -68,22 +69,35 @@ export function advanceMappingSetup(
   }
 
   if (!allowEntry || !aligned) return previous
-  const touchedMinute = Math.floor(previous.touchedAt / minute) * minute
-  const touchBar = m1.find(bar => bar.t === touchedMinute)
-  const trigger = m1.filter(bar => bar.t + minute <= now).at(-1)
-  if (!touchBar || !trigger || trigger.t <= touchBar.t || now - trigger.t - minute >= 90_000) return previous
-  const sequence = m1.filter(bar => bar.t >= touchBar.t && bar.t <= trigger.t)
-  if (!sequence.every((bar, index) => bar.t === touchBar.t + index * minute)) return previous
-  const crossed = buy ? trigger.c > touchBar.h && quote > touchBar.h : trigger.c < touchBar.l && quote < touchBar.l
-  if (!crossed) return previous
+  const trigger = mappingSetupTrigger(previous, m1, now, quote)
+  if (!trigger) return previous
 
   const target = previous.plannedTarget
   if (target === undefined || (buy ? quote >= target : quote <= target)) return previous
   return {
     ...previous,
     status: 'confirmed', stop, target,
-    confirmedAt: Math.max(trigger.t + minute, quoteAt),
-    triggerLevel: buy ? touchBar.h : touchBar.l,
+    confirmedAt: Math.max(trigger.closedAt, quoteAt),
+    triggerLevel: trigger.level,
     targetSource: previous.plannedSource!,
   }
+}
+
+export function mappingSetupTrigger(
+  touch: { zone: SetupZone; touchedAt: number },
+  candles: Candle[],
+  now: number,
+  price: number,
+) {
+  const touchedMinute = Math.floor(touch.touchedAt / minute) * minute
+  const touchBar = candles.find(bar => bar.t === touchedMinute)
+  const trigger = candles.findLast(bar => bar.t + minute <= now)
+  if (!touchBar || !trigger || trigger.t <= touchBar.t || now - trigger.t - minute >= 90_000) return null
+  const sequence = candles.filter(bar => bar.t >= touchBar.t && bar.t <= trigger.t)
+  if (!sequence.every((bar, index) => bar.t === touchBar.t + index * minute)) return null
+
+  const buy = touch.zone.kind === 'demand'
+  const level = buy ? touchBar.h : touchBar.l
+  const crossed = buy ? trigger.c > level && price > level : trigger.c < level && price < level
+  return crossed ? { level, closedAt: trigger.t + minute } : null
 }
