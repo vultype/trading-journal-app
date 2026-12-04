@@ -1,0 +1,45 @@
+.shell {
+  background:
+    radial-gradient(ellipse at 17% 0%, rgb(20 61 47 / 48%), transparent 34rem),
+    #080d0c;
+}
+
+.panel {
+  background: linear-gradient(155deg, #121c19, #0d1412 58%);
+  border: 1px solid #24342e;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 15%);
+}
+
+.control {
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background-color 150ms ease, border-color 150ms ease, color 150ms ease, transform 150ms ease;
+}
+
+.control:active:not(:disabled) {
+  transform: scale(.98);
+}
+
+.control:disabled {
+  cursor: wait;
+}
+
+.control:focus-visible {
+  outline: 2px solid #78e4b7;
+  outline-offset: 3px;
+}
+
+.disclosure[open] > .disclosureBody,
+.reveal {
+  animation: appear 190ms ease-out both;
+}
+
+@keyframes appear {
+  from { opacity: .55; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .control, .control:active:not(:disabled) { transition: none; transform: none; }
+  .disclosure[open] > .disclosureBody, .reveal { animation: none; }
+}

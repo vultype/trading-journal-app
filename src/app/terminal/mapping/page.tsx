@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, Layers } from 'lucide-react'
+import { Activity, ArrowLeft, CandlestickChart, ChevronDown, ChevronRight, ExternalLink, Layers, Radio, Send } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
@@ -10,6 +10,7 @@ import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
 import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
 import type { SidewaysRange } from '@/lib/mapping-sideways'
 import { MappingChart } from './chart'
+import styles from './mapping.module.css'
 import { rankedZones, type Candle } from './zones'
 
 const emptyCandles: Candle[] = []
@@ -139,43 +140,64 @@ export default function MappingPage() {
     : zones.filter(zone => filter === 'all' || (zone.flip ? filter === 'flip' : filter === 'base'))
 
   return (
-    <main className="min-h-screen bg-[#060a09] text-white">
-      <header className="sticky top-0 z-20 border-b border-white/10 bg-[#060a09]/95 backdrop-blur">
-        <div className="mx-auto flex max-w-[1500px] flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6">
-          <div className="flex items-center gap-3">
-            <Link href="/terminal" aria-label="Kembali ke Terminal" className="rounded-lg border border-white/10 p-2 text-white/60 hover:bg-white/10 hover:text-white"><ArrowLeft size={16} /></Link>
-            <div><h1 className="text-lg font-bold tracking-tight">Mapping</h1><p className="text-xs text-white/50">XAU/USD</p></div>
+    <main className={`min-h-dvh text-white motion-safe:scroll-smooth ${styles.shell}`}>
+      <header className="sticky top-0 z-20 border-b border-emerald-200/10 bg-[#0a110e]/95 backdrop-blur">
+        <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-4 px-4 py-3 sm:px-7">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link href="/terminal" aria-label="Kembali ke Terminal" className={`${styles.control} grid size-11 shrink-0 place-items-center rounded-xl border border-white/15 text-white/75 hover:bg-white/10 hover:text-white`}><ArrowLeft size={17} aria-hidden="true" /></Link>
+            <div>
+              <p className="text-xs font-medium text-emerald-200/75">Terminal Datalitiq</p>
+              <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">Mapping</h1>
+            </div>
           </div>
-          {last && <div className="text-right"><p className="text-xl font-bold tabular-nums">{price(last.c)}</p><p className="text-xs text-white/50">Candle M5 {time.format(last.t)} WIB{error ? ' · Data terakhir' : ''}</p></div>}
+          {last && <div className="shrink-0 text-right">
+            <p className="flex items-baseline justify-end gap-2"><span className="hidden text-xs font-medium text-white/65 sm:inline">XAU/USD</span><span className="text-xl font-semibold tabular-nums sm:text-2xl">{price(last.c)}</span></p>
+            <p className={`text-xs tabular-nums ${error ? 'text-amber-200' : 'text-white/65'}`}>M5 · {time.format(last.t)} WIB{error ? ' · Data terakhir' : ''}</p>
+          </div>}
         </div>
       </header>
-      <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-5 sm:px-6">
+      <div className="mx-auto max-w-[1500px] space-y-5 px-4 py-5 sm:px-7 sm:py-7">
+        <nav aria-label="Navigasi Mapping" className="flex flex-wrap items-center gap-2">
+          {([
+            ['#mapping-setup', 'Setup', Activity],
+            ['#mapping-chart', 'Chart', CandlestickChart],
+            ['#mapping-zones', 'Zona', Layers],
+          ] as const).map(([href, label, Icon]) => <a key={href} href={href}
+            className={`${styles.control} inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-3 text-sm font-medium text-white/85 hover:border-emerald-300/35 hover:bg-emerald-300/10`}>
+            <Icon size={15} aria-hidden="true" className="text-emerald-200" />{label}
+          </a>)}
+        </nav>
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} showRange={showRange} onToggleRange={() => {
+        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} onRange={setRange} showRange={showRange} onToggleRange={() => {
           setShowRange(!showRange)
           if (!showRange) {
             setChartTimeframe('M15')
-            document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+            document.getElementById('mapping-chart')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start' })
           }
         }} onFocusZone={(key) => {
           setFilter('all')
           setSelected(key)
           const zone = zones.find(zone => zone.key === key)
           if (zone) setChartTimeframe(zone.tf)
-          document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-        }} />
+          document.getElementById('mapping-chart')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
+        }} /></div>
         {isAdmin && (
           <div className="flex flex-wrap items-center gap-3 text-xs">
             <button type="button" disabled={telegramTest === 'sending'} onClick={sendTelegramTest}
-              className="rounded-lg border border-white/10 px-3 py-2 font-semibold text-white/80 hover:bg-white/10 disabled:opacity-50">
-              {telegramTest === 'sending' ? 'Mengirim…' : 'Tes Telegram'}
+              className={`${styles.control} inline-flex min-h-11 items-center gap-2 rounded-xl border border-white/15 px-3 text-sm font-medium text-white/80 hover:bg-white/10 disabled:opacity-50`}>
+              <Send size={14} aria-hidden="true" />{telegramTest === 'sending' ? 'Mengirim…' : 'Tes Telegram'}
             </button>
             <span role="status">{telegramTest === 'sent' ? 'Pesan demo dikirim.' : telegramTest === 'failed' ? 'Pesan demo gagal dikirim.' : ''}</span>
           </div>
         )}
         {last && (
-          <details className="space-y-2 rounded-xl border border-white/10 p-3"><summary className="cursor-pointer text-sm font-semibold">Konteks market · Indikator lintas timeframe</summary>
+          <details className={`group rounded-2xl ${styles.panel} ${styles.disclosure}`}>
+            <summary className={`${styles.control} flex min-h-12 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
+              <span className="flex items-center gap-2"><Radio size={15} aria-hidden="true" className="text-emerald-200" /> Indikator lintas timeframe</span>
+              <ChevronDown size={16} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
+            </summary>
+            <div className={`space-y-3 border-t border-white/10 p-4 ${styles.disclosureBody}`}>
             <div className="grid gap-2 sm:grid-cols-3">
               {[{ tf: 'M5', value: market }, ...higher].map(({ tf, value }) => (
                 <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
@@ -191,16 +213,17 @@ export default function MappingPage() {
               ))}
             </div>
             <p className="text-xs text-white/50">Persentase menunjukkan keselarasan indikator pada candle tertutup. Volatilitas membandingkan gerak terbaru dengan kondisi biasanya.</p>
+            </div>
           </details>
         )}
-        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_290px]">
-          <section id="mapping-chart" aria-labelledby="mapping-chart-title" className="min-w-0 scroll-mt-24 space-y-3">
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
+          <section id="mapping-chart" aria-labelledby="mapping-chart-title" className={`min-w-0 scroll-mt-24 space-y-4 rounded-2xl p-3 sm:p-5 ${styles.panel}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <h2 id="mapping-chart-title" className="text-sm font-bold">Chart Zona XAU/USD</h2>
-              <div role="group" aria-label="Timeframe chart" className="flex flex-wrap gap-1 rounded-lg bg-white/[0.04] p-1">
+              <h2 id="mapping-chart-title" className="flex items-center gap-2 text-base font-semibold"><CandlestickChart size={18} aria-hidden="true" className="text-emerald-200" />Chart Zona XAU/USD</h2>
+              <div role="group" aria-label="Timeframe chart" className="flex flex-wrap gap-1 rounded-xl border border-white/10 bg-[#0a110e] p-1">
                 {chartTimeframes.map(tf => (
                   <button key={tf} type="button" aria-pressed={chartTimeframe === tf} onClick={() => setChartTimeframe(tf)}
-                    className={`min-h-8 rounded px-2.5 text-xs font-semibold transition-colors focus-visible:outline-2 focus-visible:outline-primary ${chartTimeframe === tf ? 'bg-primary/15 text-primary' : 'text-white/65 hover:bg-white/10 hover:text-white'}`}>
+                    className={`${styles.control} min-h-11 rounded-lg px-2.5 text-xs font-semibold tabular-nums ${chartTimeframe === tf ? 'bg-emerald-300/15 text-emerald-200' : 'text-white/70 hover:bg-white/10 hover:text-white'}`}>
                     {tf}
                   </button>
                 ))}
@@ -212,13 +235,13 @@ export default function MappingPage() {
               {errors[chartTimeframe] ? `Candle ${chartTimeframe} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTimeframe}…`}
             </p>}
             {errors[chartTimeframe] && chartCandles.length > 0 && <p role="status" className="text-xs text-amber-300">Menampilkan candle terakhir {chartTimeframe}.</p>}
-            <a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noreferrer" className="inline-block text-xs font-semibold text-primary hover:underline">Buka TradingView untuk riwayat lebih panjang ↗</a>
+            <a href="https://www.tradingview.com/chart/?symbol=OANDA%3AXAUUSD" target="_blank" rel="noreferrer" className={`${styles.control} inline-flex min-h-11 items-center gap-2 rounded-md text-xs font-semibold text-emerald-200 hover:underline`}>Riwayat di TradingView <ExternalLink size={14} aria-hidden="true" /></a>
           </section>
-          <aside id="mapping-zones" aria-labelledby="mapping-zones-title" className="scroll-mt-24 space-y-3 rounded-xl border border-white/[0.08] bg-[#0b1110] p-4">
-            <h2 id="mapping-zones-title" className="flex items-center gap-2 text-sm font-bold"><Layers size={16} className="text-primary" /> Zona terdekat</h2>
+          <aside id="mapping-zones" aria-labelledby="mapping-zones-title" className={`scroll-mt-24 space-y-4 rounded-2xl p-4 ${styles.panel}`}>
+            <h2 id="mapping-zones-title" className="flex items-center gap-2 text-base font-semibold"><Layers size={17} aria-hidden="true" className="text-emerald-200" /> Zona harga</h2>
             <div className="grid grid-cols-2 gap-1 rounded-lg bg-black/25 p-1" role="group" aria-label="Filter zona">
               {(['nearest', 'all', 'base', 'flip'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value}
-                className={`flex-1 rounded-md px-2 py-1.5 text-xs font-semibold ${filter === value ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/5 hover:text-white'}`}
+                className={`${styles.control} min-h-11 rounded-lg px-2 text-xs font-semibold ${filter === value ? 'bg-emerald-300/15 text-emerald-200' : 'text-white/70 hover:bg-white/10 hover:text-white'}`}
                 onClick={() => { setFilter(value); setSelected(null) }}>{value === 'nearest' ? 'Terdekat' : value === 'all' ? 'Gabungan' : value === 'base' ? 'Demand / Supply' : 'RBS / SBR'}</button>)}
             </div>
             {visible.length ? (
@@ -231,12 +254,12 @@ export default function MappingPage() {
                       setSelected(active ? null : zone.key)
                       if (!active) {
                       setChartTimeframe(zone.tf)
-                      document.getElementById('mapping-chart')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+                      document.getElementById('mapping-chart')?.scrollIntoView({ behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'nearest' })
                     }
                     }}
-                    className={`w-full rounded-lg border p-3 text-left ${active ? 'border-primary/60 bg-primary/10' : 'border-white/[0.08] bg-white/[0.025] hover:bg-white/[0.07]'}`}>
+                    className={`${styles.control} w-full rounded-xl border p-3 text-left ${active ? 'border-emerald-300/60 bg-emerald-300/10' : 'border-white/10 bg-white/[0.035] hover:border-white/25 hover:bg-white/[0.07]'}`}>
                     <span className={`block text-xs font-semibold ${zone.kind === 'supply' ? 'text-red-400' : 'text-emerald-400'}`}>{zone.label}{zone.priority && <span className="ml-2 rounded bg-primary/15 px-1.5 py-0.5 text-primary">Prioritas tinggi</span>}</span>
-                    <span className="mt-1 block text-sm font-bold tabular-nums">{price(zone.low)} – {price(zone.high)}</span>
+                    <span className="mt-2 flex items-center justify-between gap-2 text-base font-semibold tabular-nums"><span>{price(zone.low)} – {price(zone.high)}</span><ChevronRight size={15} aria-hidden="true" className="shrink-0 text-white/60" /></span>
                     <span className="mt-1 block text-xs text-white/70">{zone.flip
                       ? `Break–retest terkonfirmasi · ${zone.retests ?? 0} uji tambahan`
                       : zone.retests ? `Sudah diuji · ${zone.retests} kali` : 'Fresh · belum diuji ulang'}</span>
