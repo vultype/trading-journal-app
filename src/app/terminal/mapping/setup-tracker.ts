@@ -5,12 +5,13 @@ export type SetupZone = { key?: string; label?: string; kind: 'demand' | 'supply
 type Touch = { plannedTarget?: number; plannedSource?: string; zone: SetupZone; touchedAt: number }
 type EntryPlan = Touch & { target: number; stop: number; confirmedAt: number; triggerLevel: number; targetSource: string; entryBand: NonNullable<ReturnType<typeof mappingEntryBand>>; expiresAt: number }
 type Position = EntryPlan & { entry: number; enteredAt: number }
-export type CompletedMappingSetup = { status: 'target' | 'stopped'; endedAt: number; exit: number } & Position
+type Finished = { endedAt: number; leftZone?: boolean }
+export type CompletedMappingSetup = { status: 'target' | 'stopped'; exit: number } & Position & Finished
 export type MappingSetup =
   | ({ status: 'touched' } & Touch)
   | ({ status: 'confirmed' } & EntryPlan)
   | ({ status: 'running' } & Position)
-  | ({ status: 'missed'; endedAt: number; reason: string } & Touch)
+  | ({ status: 'missed'; reason: string } & Touch & Finished)
   | CompletedMappingSetup
 
 const minute = 60_000
@@ -19,14 +20,13 @@ export const mappingSetupWindow = 5 * minute
 export function planTarget(zone: SetupZone, quote: number, zones: SetupZone[], fallbackLevels: { highs: number[]; lows: number[] }) {
   const buy = zone.kind === 'demand'
   const beyondEntry = (level: number) => buy ? level > quote : level < quote
-  const opposite = zones.filter(candidate => candidate.kind !== zone.kind)
-    .map(candidate => ({ level: buy ? candidate.low : candidate.high, label: candidate.label ?? (buy ? 'Supply' : 'Demand') }))
+  const swings = (buy ? fallbackLevels.highs : fallbackLevels.lows)
+    .map(level => ({ level, label: buy ? 'Resistance M15' : 'Support M15' }))
+  const nearest = [...zones.filter(candidate => candidate.kind !== zone.kind)
+    .map(candidate => ({ level: buy ? candidate.low : candidate.high, label: candidate.label ?? (buy ? 'Supply' : 'Demand') })), ...swings]
     .filter(candidate => beyondEntry(candidate.level))
-    .sort((a,b) => Math.abs(a.level - quote) - Math.abs(b.level - quote))[0]
-  if (opposite) return { plannedTarget: opposite.level, plannedSource: opposite.label }
-  const swings = (buy ? fallbackLevels.highs : fallbackLevels.lows).filter(beyondEntry)
-  if (!swings.length) return {}
-  return { plannedTarget: buy ? Math.min(...swings) : Math.max(...swings), plannedSource: buy ? 'Resistance M15' : 'Support M15' }
+    .sort((a, b) => Math.abs(a.level - quote) - Math.abs(b.level - quote))[0]
+  return nearest ? { plannedTarget: nearest.level, plannedSource: nearest.label } : {}
 }
 
 export function advanceMappingSetup(
@@ -47,9 +47,17 @@ export function advanceMappingSetup(
 
   const inside = (zone: SetupZone) => quote >= zone.low && quote <= zone.high
   if (!previous || previous.status === 'target' || previous.status === 'stopped' || previous.status === 'missed') {
+    if (previous && quoteAt <= previous.endedAt) return previous
     const preferred = direction === 'BULLISH' ? 'demand' : direction === 'BEARISH' ? 'supply' : null
-    const zone = zones.find(item => item.kind === preferred && inside(item)) ?? zones.find(inside)
-    if (!zone || (previous && quoteAt <= previous.endedAt)) return previous
+    const blockedZone = previous && !previous.leftZone && inside(previous.zone) ? previous.zone : null
+    const eligible = (item: SetupZone) => {
+      if (!inside(item) || quote === (item.kind === 'demand' ? item.low : item.high)) return false
+      if (!blockedZone) return true
+      if (item.key && blockedZone.key) return item.key !== blockedZone.key
+      return item.time !== blockedZone.time || item.kind !== blockedZone.kind
+    }
+    const zone = zones.find(item => item.kind === preferred && eligible(item)) ?? zones.find(eligible)
+    if (!zone) return previous && !blockedZone && !previous.leftZone ? { ...previous, leftZone: true } : previous
     return { status: 'touched', zone, touchedAt: quoteAt, ...planTarget(zone, quote, zones, fallbackLevels) }
   }
 
@@ -59,9 +67,10 @@ export function advanceMappingSetup(
   const miss = (reason: string): MappingSetup => ({
     status: 'missed', zone: previous.zone, touchedAt: previous.touchedAt, endedAt: quoteAt, reason,
   })
-  if (buy ? quote < stop : quote > stop) return null
+  if (quoteAt < previous.touchedAt) return previous
+  if (buy ? quote <= stop : quote >= stop) return miss('Harga menyentuh batas invalidasi zona.')
   if (now - previous.touchedAt >= mappingSetupWindow) {
-    return previous.status === 'confirmed' ? miss('Masa berlaku pemicu M1 berakhir.') : null
+    return miss(previous.status === 'confirmed' ? 'Masa berlaku pemicu M1 berakhir.' : 'Waktu konfirmasi setelah sentuhan habis.')
   }
   if (previous.plannedTarget !== undefined && (buy ? quote >= previous.plannedTarget : quote <= previous.plannedTarget)) return miss('Harga sudah mencapai target sebelum entry.')
   if (previous.status === 'confirmed') {
