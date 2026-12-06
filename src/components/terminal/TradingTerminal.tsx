@@ -948,7 +948,10 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
     : null
   const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
-  const allowEntry = !!context && !context.confirmation && !!setup?.fresh && context.regime.phase === 'trending' && !context.sideways.hold && !guard
+  const regimeMatchesBias = (regimeStatus === 'bullish' && direction === 'BULLISH') ||
+    (regimeStatus === 'bearish' && direction === 'BEARISH')
+  const regimeReady = regimeMatchesBias && context?.regime.phase === 'trending' && !guard
+  const allowEntry = !!context && !context.confirmation && !!setup?.fresh && regimeReady && !context.sideways.hold
   const quotePrice = live.data?.price
   const location = setup?.fresh && quoteFresh && live.data && context
     ? marketLocation(zones, live.data.price, live.data.tf.M5.atr, context.momentum, direction)
@@ -1005,7 +1008,8 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
     { title: 'Sideways M15', ready: !!sideways && !sideways.hold, waiting: sideways?.label ?? 'Menunggu data M15' },
     { title: 'Sentuhan zona', ready: !!tracking && !finished, waiting: 'Menunggu sentuhan' },
     { title: 'Arah M15 / H1 dan M5', ready: alignmentReady, waiting: alignmentReason },
-    { title: 'Regime dan News Guard', ready: dataReady && context?.regime.phase === 'trending' && !guard, waiting: guard ? 'News Guard aktif' : 'Menunggu M15 trending' },
+    { title: 'Regime dan News Guard', ready: dataReady && regimeReady, waiting: guard ? 'News Guard aktif' :
+      !marketRegime ? 'Menunggu data regime M15' : sidewaysHold ? `Regime M15: ${regimeLabel}` : 'Menunggu regime dan bias M15 searah' },
     { title: 'Pemicu M1 dan ruang ke TP', ready: !!position || priceReady, waiting: entryPlan ? 'Harga di luar rentang entry atau masa berlaku habis' : 'Menunggu close M1 dan RR ≥ 2R' },
   ]
   const blocker = entryChecks.find(check => !check.ready)?.waiting

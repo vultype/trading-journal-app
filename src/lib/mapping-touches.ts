@@ -28,7 +28,7 @@ export function trackZoneTouches(
     for (const zone of previous?.zones ?? zones) {
       if (zone.time >= candle.t) continue
       const overlaps = candle.l <= zone.high && candle.h >= zone.low
-      if (overlaps && !active.has(zone.key)) touched.set(zone.key, { zone, at: candle.t, wick: true })
+      if (overlaps && !active.has(zone.key) && !touched.has(zone.key)) touched.set(zone.key, { zone, at: candle.t, wick: true })
       if (!previous || candle.t + minute > previous.observedAt) {
         if (inZone(zone, candle.c)) active.add(zone.key)
         else active.delete(zone.key)
@@ -38,7 +38,7 @@ export function trackZoneTouches(
 
   const inside = zones.filter(zone => inZone(zone, price))
   for (const zone of inside) {
-    if (!active.has(zone.key)) touched.set(zone.key, { zone, at: observedAt, wick: false })
+    if (!active.has(zone.key) && !touched.has(zone.key)) touched.set(zone.key, { zone, at: observedAt, wick: false })
   }
   const state: ZoneTouchState = {
     observedAt,
