@@ -23,7 +23,7 @@ import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
 import { formatXauPips, xauFromPips, xauToPips } from '@/lib/xau-pips'
-import { m15MarketRegime, scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
+import { m15MarketRegime, momentumDirection, scalpCandlesFresh, scalpMarketContext, structureDirection, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type Candle as MappingCandle, type RankedZone } from '@/app/terminal/mapping/zones'
 import mappingStyles from '@/app/terminal/mapping/mapping.module.css'
@@ -908,6 +908,10 @@ const emptyRegimeZones: RankedZone[] = []
 
 export type MappingMomentum = { score: number; label: string; closedAt: number }
 
+function mappingDirectionTone(direction: 'BULLISH' | 'BEARISH' | 'NETRAL') {
+  return direction === 'NETRAL' ? 'neutral' : direction.toLowerCase()
+}
+
 export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5, regimeCandles, marketRegime, onOpenM15Chart }: {
   onMomentumM5: (momentum: MappingMomentum | null) => void
   regimeCandles: MappingCandle[]
@@ -1151,10 +1155,6 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
           <div className="space-y-1 rounded-xl border border-white/10 p-3 text-sm">
             <p className="font-semibold">{context.bias.brokenAt ? context.biasLabel : direction === 'NETRAL' ? 'Struktur M15 belum jelas' :
               context.momentumLabel.includes('Koreksi') ? `${context.momentumLabel.split(' · ')[0]} M5 sedang mengoreksi struktur ${direction.toLowerCase()} M15` : `Struktur M15 masih ${direction.toLowerCase()}`}</p>
-            <p className="text-white/75">{context.bias.brokenAt ? `Dua candle M5 ditutup ${context.bias.brokenDirection === 'BULLISH' ? 'di bawah swing low' : 'di atas swing high'} M15 di ${f2(context.bias.boundary!)}. Pembatalan terjadi pukul ${updateTime(context.bias.brokenAt)} WIB. Struktur kini netral.` :
-              direction === 'NETRAL' ? 'Mesin struktur belum mengonfirmasi arah intraday.' : `Swing ${direction === 'BULLISH' ? 'low' : 'high'} M15 di ${f2(context.bias.boundary!)} masih menjaga bias.`}</p>
-            <p className="text-white/75">{direction === 'NETRAL' ? 'Berikutnya, tunggu struktur swing M15 dan dua penutupan M5 yang mengonfirmasi sisi level.' :
-              'Pantau level penjaga bias dan konfirmasi momentum M5.'}</p>
           </div>}
         {(regimeStatus === 'bullish' || regimeStatus === 'bearish') && <p className="text-sm text-white/80">{watchZone
           ? <button className="underline underline-offset-4" onClick={() => onFocusZone(watchZone.key)}>Pantau {watchZone.label} · {f2(watchZone.low)}–{f2(watchZone.high)}</button> : 'Zona pantau searah belum tersedia'}</p>}
@@ -1209,16 +1209,23 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
       <h2 className="flex items-center gap-2 text-base font-semibold text-white"><BarChart3 size={17} aria-hidden="true" className="text-emerald-200" /> Ringkasan Market</h2>
       {result ? (
         <>
-          <div className="mt-4"><span className="text-xs text-white/60">{sidewaysHold && direction !== 'NETRAL' ? 'Bias struktur terakhir · M15' : 'Bias Struktur M15'}</span><strong className={`block break-words text-xl sm:text-3xl ${dirColor(direction)}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong></div>
-          <div className="mt-4 grid grid-cols-2 gap-2 text-sm">
-            {[
-              ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda'],
-              ['Regime M15', regimeLabel],
-              ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda'],
-              ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda'],
-            ].map(([label,value]) =>
-              <div key={label} className="min-w-0 rounded-xl border border-white/10 bg-white/[0.035] p-3"><span className="block text-xs text-white/70">{label}</span><strong className="mt-1.5 block break-words font-semibold">{value}</strong></div>)}
+          <div data-direction={structureFresh ? mappingDirectionTone(direction) : undefined}
+            className={`mt-4 rounded-xl border p-3.5 ${mappingStyles.directionPanel}`}>
+            <span className="text-xs text-white/75">{sidewaysHold && direction !== 'NETRAL' ? 'Bias struktur terakhir · M15' : 'Bias struktur M15'}</span>
+            <strong className={`mt-1 block break-words text-lg leading-snug sm:text-xl ${mappingStyles.directionText}`}>{structureFresh ? context?.biasLabel : 'Menunggu data struktur'}</strong>
           </div>
+          <dl className="mt-3 grid grid-cols-2 gap-2 text-sm">
+            {[
+              ['Konteks H1', structureFresh ? context?.h1Label : 'Data tertunda', structureFresh && tf ? mappingDirectionTone(structureDirection(tf.H1)) : undefined],
+              ['Regime M15', regimeLabel, regimeStatus === 'bullish' || regimeStatus === 'bearish' ? regimeStatus : regimeStatus ? 'neutral' : undefined],
+              ['Momentum M15', structureFresh ? context?.momentumM15Label : 'Data tertunda', structureFresh && tf ? mappingDirectionTone(momentumDirection(tf.M15.momentum)) : undefined],
+              ['Momentum M5', setup?.fresh ? context?.momentumLabel : 'Data tertunda', setup?.fresh && context ? mappingDirectionTone(momentumDirection(context.momentum)) : undefined],
+            ].map(([label, value, tone]) =>
+              <div key={label} data-direction={tone} className={`min-w-0 rounded-xl border p-3 ${mappingStyles.directionPanel}`}>
+                <dt className="text-xs text-white/75">{label}</dt>
+                <dd className={`mt-1.5 break-words font-semibold ${mappingStyles.directionText}`}>{value}</dd>
+              </div>)}
+          </dl>
           <details className={`group mt-4 rounded-xl border border-white/10 ${mappingStyles.disclosure}`}>
             <summary className={`${mappingStyles.control} flex min-h-12 items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
               Faktor penggerak XAU/USD <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-white/75 motion-safe:transition-transform group-open:rotate-180" />
@@ -1232,7 +1239,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
                 ['Sentimen', result.senti, 'Selera risiko lintas aset', !!(cross.spy || cross.qqq || cross.vixy || cross.btc)],
               ] as const).map(([label, score, source, available]) => {
                 const value = Math.round(score)
-                const tone = !available || value === 0 ? 'text-white/75' : value > 0 ? 'text-emerald-300' : 'text-red-300'
+                const tone = !available ? 'text-white/75' : value === 0 ? 'text-amber-200' : value > 0 ? 'text-emerald-300' : 'text-red-300'
                 return <div key={label} className="rounded-lg border border-white/10 bg-white/[0.035] p-3">
                   <dt className="text-xs font-semibold text-white/75">{label}</dt>
                   <dd className={`mt-1 text-xl font-bold tabular-nums ${tone}`}>{available ? `${value > 0 ? '+' : ''}${value}` : '—'}</dd>

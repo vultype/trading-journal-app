@@ -63,3 +63,13 @@
   background-color: rgb(var(--market-accent) / 8%);
   border-color: rgb(var(--market-accent) / 28%);
 }
+
+:is(.directionText, .directionPanel)[data-direction='bullish'] { --mapping-direction: 110 231 183; }
+:is(.directionText, .directionPanel)[data-direction='bearish'] { --mapping-direction: 252 165 165; }
+:is(.directionText, .directionPanel)[data-direction='neutral'] { --mapping-direction: 253 224 130; }
+
+.directionText { color: rgb(var(--mapping-direction, 203 213 209)); }
+.directionPanel {
+  background-color: rgb(var(--mapping-direction, 203 213 209) / 7%);
+  border-color: rgb(var(--mapping-direction, 203 213 209) / 24%);
+}

@@ -1,7 +1,7 @@
 'use client'
 
 import Link from 'next/link'
-import { Activity, ArrowLeft, CandlestickChart, ChevronDown, ChevronRight, ExternalLink, Flame, Layers, Radio, Send, Waves } from 'lucide-react'
+import { Activity, ArrowLeft, CandlestickChart, ChevronRight, ExternalLink, Flame, Layers, Radio, Send, Waves } from 'lucide-react'
 import { useRouter } from 'next/navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
@@ -244,50 +244,43 @@ export default function MappingPage() {
             <span role="status">{telegramTest === 'sent' ? 'Pesan demo dikirim.' : telegramTest === 'failed' ? 'Pesan demo gagal dikirim.' : ''}</span>
           </div>
         )}
-        {last && (
-          <details className={`group rounded-2xl ${styles.panel} ${styles.disclosure}`}>
-            <summary className={`${styles.control} flex min-h-12 items-center justify-between gap-3 rounded-2xl px-4 py-3 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
-              <span className="flex flex-wrap items-center gap-x-3 gap-y-1"><span className="flex items-center gap-2"><Radio size={15} aria-hidden="true" className={styles.marketAccent} /> Indikator lintas timeframe</span>
-                <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${styles.marketBadge}`}>{sidewaysHold ? 'Sideways M15' : topDown.label}</span>
-              </span>
-              <ChevronDown size={16} aria-hidden="true" className="shrink-0 motion-safe:transition-transform group-open:rotate-180" />
-            </summary>
-            <div className={`space-y-3 border-t border-white/10 p-4 ${styles.disclosureBody}`}>
-            <div className={`rounded-xl border p-3 ${styles.marketBadge}`}>
-              <h3 className="text-sm font-semibold">Struktur top-down · {topDown.label}</h3>
-              <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Regime M15 saat ini sideways.' : ''}</p>
-            </div>
-            <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
-              {([
-                { tf: 'H1', role: 'Konteks utama', value: h1 },
-                { tf: 'M30', role: 'Struktur menengah', value: m30 },
-                { tf: 'M15', role: 'Struktur intraday', value: m15 },
-                { tf: 'M5', role: 'Timing setup', value: m5 },
-              ]).map(({ tf, role, value }) => {
-                const score = tf === 'M5' ? dashboardM5?.score : value?.momentum
-                const momentum = score === undefined ? null : momentumDirection(score)
-                const momentumLabel = tf === 'M5' ? dashboardM5?.label :
-                  momentum === 'BULLISH' ? 'Bullish' : momentum === 'BEARISH' ? 'Bearish' : momentum === 'NETRAL' ? 'Netral' : null
-                const color = momentum === 'BULLISH' ? 'text-emerald-300' : momentum === 'BEARISH' ? 'text-red-300' : 'text-white/75'
-                return (
-                  <article key={tf} className="min-w-0 rounded-xl border border-white/10 bg-[#0b1110] p-4">
-                    <h4 className="text-sm font-semibold">{tf} <span className="ml-1 text-xs font-normal text-white/65">{role}</span></h4>
-                    <p className="mt-3 text-xs text-white/65">Momentum</p>
-                    <p className={`text-base font-semibold ${color}`}>{momentumLabel ?? 'Data tertunda'}</p>
-                    {score !== undefined && <p className="text-xs tabular-nums text-white/65">Skor {score > 0 ? '+' : ''}{score.toFixed(0)}{tf === 'M5' && dashboardM5 ? ` · Tutup ${time.format(dashboardM5.closedAt)} WIB` : ''}</p>}
-                    <dl className="mt-3 grid gap-1.5 border-t border-white/10 pt-3 text-xs">
-                      <div className="flex justify-between gap-2"><dt className="text-white/65">Struktur harga</dt><dd>{value ? directionLabel[value.structure] : 'Data tertunda'}</dd></div>
-                      <div className="flex justify-between gap-2"><dt className="text-white/65">Volatilitas</dt><dd>{value?.volatility ?? '—'}</dd></div>
-                      <div className="flex justify-between gap-2"><dt className="text-white/65">Rentang rata-rata (ATR)</dt><dd className="tabular-nums">{value ? formatXauPips(value.typicalMove) : '—'}</dd></div>
-                    </dl>
-                  </article>
-                )
-              })}
-            </div>
-            <p className="text-xs text-white/65">Arah dominan memakai struktur H1, M30, dan M15. Momentum M5 membaca dorongan harga pada candle tertutup. XAU/USD · 1 pip = $0,10.</p>
-            </div>
-          </details>
-        )}
+        <section aria-labelledby="mapping-timeframes-title" className={`space-y-4 rounded-2xl p-4 sm:p-5 ${styles.panel}`}>
+          <h2 id="mapping-timeframes-title" className="flex items-center gap-2 text-base font-semibold">
+            <Radio size={17} aria-hidden="true" className={styles.marketAccent} /> Indikator lintas timeframe
+          </h2>
+          <div data-direction={topDown.tone} className={`rounded-xl border p-3 ${styles.directionPanel}`}>
+            <h3 className={`text-sm font-semibold ${styles.directionText}`}>{topDown.label}</h3>
+            <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Regime M15 saat ini sideways.' : ''}</p>
+          </div>
+          <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+            {([
+              { tf: 'H1', role: 'Konteks utama', value: h1 },
+              { tf: 'M30', role: 'Struktur menengah', value: m30 },
+              { tf: 'M15', role: 'Struktur intraday', value: m15 },
+              { tf: 'M5', role: 'Timing setup', value: m5 },
+            ]).map(({ tf, role, value }) => {
+              const score = tf === 'M5' ? dashboardM5?.score : value?.momentum
+              const momentum = score === undefined ? null : momentumDirection(score)
+              const momentumLabel = tf === 'M5' ? dashboardM5?.label :
+                momentum === 'BULLISH' ? 'Bullish' : momentum === 'BEARISH' ? 'Bearish' : momentum === 'NETRAL' ? 'Netral' : null
+              const tone = momentum === 'NETRAL' ? 'neutral' : momentum?.toLowerCase()
+              return (
+                <article key={tf} className="min-w-0 rounded-xl border border-white/10 bg-[#0b1110] p-4">
+                  <h4 className="text-sm font-semibold">{tf} <span className="ml-1 text-xs font-normal text-white/65">{role}</span></h4>
+                  <p className="mt-3 text-xs text-white/65">Momentum</p>
+                  <p data-direction={tone} className={`text-base font-semibold ${styles.directionText}`}>{momentumLabel ?? 'Data tertunda'}</p>
+                  {score !== undefined && <p className="text-xs tabular-nums text-white/65">Skor {score > 0 ? '+' : ''}{score.toFixed(0)}{tf === 'M5' && dashboardM5 ? ` · Tutup ${time.format(dashboardM5.closedAt)} WIB` : ''}</p>}
+                  <dl className="mt-3 grid gap-1.5 border-t border-white/10 pt-3 text-xs">
+                    <div className="flex justify-between gap-2"><dt className="text-white/65">Struktur harga</dt><dd data-direction={value?.structure} className={`text-right font-medium ${styles.directionText}`}>{value ? directionLabel[value.structure] : 'Data tertunda'}</dd></div>
+                    <div className="flex justify-between gap-2"><dt className="text-white/65">Volatilitas</dt><dd>{value?.volatility ?? '—'}</dd></div>
+                    <div className="flex justify-between gap-2"><dt className="text-white/65">Rentang rata-rata (ATR)</dt><dd className="tabular-nums">{value ? formatXauPips(value.typicalMove) : '—'}</dd></div>
+                  </dl>
+                </article>
+              )
+            })}
+          </div>
+          <p className="text-xs text-white/65">Arah dominan memakai struktur H1, M30, dan M15. Momentum M5 membaca dorongan harga pada candle tertutup. XAU/USD · 1 pip = $0,10.</p>
+        </section>
         <div className="grid items-start gap-5 lg:grid-cols-[minmax(0,1fr)_310px]">
           <section id="mapping-chart" aria-labelledby="mapping-chart-title" className={`min-w-0 scroll-mt-24 space-y-4 rounded-2xl p-3 sm:p-5 ${styles.panel}`}>
             <div className="flex flex-wrap items-center justify-between gap-2">
