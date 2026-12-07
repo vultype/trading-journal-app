@@ -135,3 +135,10 @@ export function marketLocation(zones: RankedZone[], price: number, atr: number, 
 
   return { status, correcting, buy: assess(true), sell: assess(false) }
 }
+
+export function nearestRegimeZone(zones: RankedZone[], price: number, status: string | undefined) {
+  if (status !== 'bullish' && status !== 'bearish') return undefined
+  const distance = (zone: RankedZone) => Math.max(0, price - zone.high, zone.low - price)
+  return zones.filter(zone => zone.kind === (status === 'bullish' ? 'demand' : 'supply'))
+    .sort((a, b) => distance(a) - distance(b))[0]
+}

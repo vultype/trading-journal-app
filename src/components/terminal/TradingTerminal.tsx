@@ -7,6 +7,7 @@
  * Istilah arah: Bullish (naik) / Bearish (turun).
  */
 
+import { nearestRegimeZone } from '@/app/terminal/mapping/zones'
 import { useEffect, useRef, useState, useMemo } from 'react'
 import Link from 'next/link'
 import {
@@ -938,6 +939,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
   const sideways = structureFresh ? context?.sideways : undefined
   const regimeRange = marketRegime?.range ?? null
   const regimeStatus = marketRegime?.status
+  const watchZone = nearestRegimeZone(zones, regimeCandles.at(-1)?.c ?? 0, regimeStatus)
   const sidewaysHold = regimeStatus === 'sideways' || regimeStatus === 'transition'
   const lastM15 = regimeCandles.at(-1)
   const openM15 = lastM15 && marketRegime && lastM15.t === marketRegime.closedAt && now < lastM15.t + BAR_MS.M15 ? lastM15 : null
@@ -947,7 +949,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
   const regimeColor = regimeStatus === 'bullish' ? 'text-emerald-200' :
     regimeStatus === 'bearish' ? 'text-red-200' : sidewaysHold ? 'text-amber-200' : 'text-white/70'
   const regimeLabel = regimeStatus === 'bullish' ? 'Bullish' : regimeStatus === 'bearish' ? 'Bearish' :
-    regimeStatus === 'sideways' ? 'Sideways' : regimeStatus === 'transition' ? 'Transisi' : 'Menunggu data M15'
+    regimeStatus === 'sideways' ? 'Sideways terkonfirmasi' : regimeStatus === 'transition' ? 'Transisi' : 'Menunggu data M15'
   const quote = live.data?.quoteTime
   const setup = live.data && context
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
@@ -1141,6 +1143,21 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
           <p className={`text-2xl font-semibold ${regimeColor}`}>{regimeLabel}</p>
           {marketRegime && <p className="mt-1 text-sm text-white/70">{marketRegime.detail}</p>}
         </div>
+        {marketRegime && marketRegime.evidence.length > 0 && <div className="rounded-xl border border-amber-300/30 p-3 text-sm text-amber-200">
+          <strong>Potensi Sideways</strong><ul className="mt-1 list-disc pl-5">{marketRegime.evidence.map(reason => <li key={reason}>{reason}</li>)}</ul>
+        </div>}
+        {marketRegime && context && tf && scalpCandlesFresh(tf, now, ['M5','M15']) &&
+          tf.M15.candles.at(-1)!.t + BAR_MS.M15 === marketRegime.closedAt &&
+          <div className="space-y-1 rounded-xl border border-white/10 p-3 text-sm">
+            <p className="font-semibold">{context.bias.brokenAt ? context.biasLabel : direction === 'NETRAL' ? 'Struktur M15 belum jelas' :
+              context.momentumLabel.includes('Koreksi') ? `${context.momentumLabel.split(' · ')[0]} M5 sedang mengoreksi struktur ${direction.toLowerCase()} M15` : `Struktur M15 masih ${direction.toLowerCase()}`}</p>
+            <p className="text-white/75">{context.bias.brokenAt ? `Dua candle M5 ditutup ${context.bias.brokenDirection === 'BULLISH' ? 'di bawah swing low' : 'di atas swing high'} M15 di ${f2(context.bias.boundary!)}. Pembatalan terjadi pukul ${updateTime(context.bias.brokenAt)} WIB. Struktur kini netral.` :
+              direction === 'NETRAL' ? 'Mesin struktur belum mengonfirmasi arah intraday.' : `Swing ${direction === 'BULLISH' ? 'low' : 'high'} M15 di ${f2(context.bias.boundary!)} masih menjaga bias.`}</p>
+            <p className="text-white/75">{direction === 'NETRAL' ? 'Berikutnya, tunggu struktur swing M15 dan dua penutupan M5 yang mengonfirmasi sisi level.' :
+              'Pantau level penjaga bias dan konfirmasi momentum M5.'}</p>
+          </div>}
+        {(regimeStatus === 'bullish' || regimeStatus === 'bearish') && <p className="text-sm text-white/80">{watchZone
+          ? <button className="underline underline-offset-4" onClick={() => onFocusZone(watchZone.key)}>Pantau {watchZone.label} · {f2(watchZone.low)}–{f2(watchZone.high)}</button> : 'Zona pantau searah belum tersedia'}</p>}
         {regimeRange && <>
           <dl className="grid grid-cols-2 gap-2 text-xs tabular-nums">
             <div className="rounded-xl border border-sky-300/15 bg-sky-300/5 p-3"><dt className="text-white/70">Batas bawah</dt><dd className="mt-1 text-base font-semibold text-sky-200">{f2(regimeRange.low)}</dd></div>
