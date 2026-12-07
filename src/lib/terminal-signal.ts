@@ -168,15 +168,15 @@ export function riskOnScore(cross: { spy: CrossQuote; qqq: CrossQuote; vixy: Cro
 // harga terbalik dgn yield), masing² -100..100, dihitung dari M5/M15/H1 (opsional
 // — dashboard mengisinya, cron-alert yang belum punya candle proxy ini tetap
 // jalan dgn fallback FRED harian di bawah).
-export function scores(tf: Record<TF, TFData>, macro: Record<string, MacroPoint> | null, newsScore: number | null, riskOn: number, dollarLive?: number | null, fastMacro?: { dollarImpact: number; yieldImpact: number } | null) {
+export function scores(tf: Record<TF, TFData>, macro: Record<string, MacroPoint> | null, newsScore: number | null, riskOn: number, dollarLive?: number | null, fastMacro?: { dollarImpact: number; yieldImpact: number } | null, macroOverride?: number) {
   const tech = clamp((tf.M5.bias.score + tf.M15.bias.score + tf.H1.bias.score) / 9, -1, 1) * 100
   const dir = (k: string) => { const p = macro?.[k]; return p ? Math.sign(p.value - p.prior) : 0 }
   const dollarDir = dollarLive != null && Math.abs(dollarLive) > 0.02 ? Math.sign(dollarLive) : dir('dollar')
   // Real yield (TIPS) tak punya proxy candle yang baik → tetap dari FRED sbg konteks lebih lambat,
   // walau fastMacro (dolar+yield nominal per-candle) tersedia.
-  const macroScore = fastMacro
+  const macroScore = macroOverride ?? (fastMacro
     ? clamp(fastMacro.dollarImpact * 0.45 + fastMacro.yieldImpact * 0.35 + dir('realyield') * 100 * 0.20, -100, 100)
-    : clamp(-(dollarDir * 0.4 + dir('us10y') * 0.35 + dir('realyield') * 0.25), -1, 1) * 100
+    : clamp(-(dollarDir * 0.4 + dir('us10y') * 0.35 + dir('realyield') * 0.25), -1, 1) * 100)
   const senti = newsScore != null ? clamp(newsScore / 100 * 0.7 - riskOn * 0.3, -1, 1) * 100 : -riskOn * 100
   const overall = macroScore * 0.3 + tech * 0.45 + senti * 0.25
   const label: Dir = overall > 20 ? 'BULLISH' : overall < -20 ? 'BEARISH' : 'NETRAL'
