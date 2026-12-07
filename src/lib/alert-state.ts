@@ -151,7 +151,7 @@ export async function withZoneTouchState<T>(
   const now = Date.now()
   if ((previous.lockUntil ?? 0) > now) return null
 
-  const version = new Date(now).toISOString()
+  const version = new Date(Math.max(now, data ? Date.parse(data.updated_at) + 1 : now)).toISOString()
   const locked: ZoneTouchRecord = { ...previous, lockUntil: now + 35_000 }
   if (data) {
     const claim = await table.update({ state: locked, updated_at: version })
@@ -170,8 +170,9 @@ export async function withZoneTouchState<T>(
     touches = update.state
     return update.result
   } finally {
-    const saved = await table.update({ state: { touches }, updated_at: new Date().toISOString() })
-      .eq('id', ZONE_TOUCH_ROW_ID).eq('updated_at', version)
+    const saved = await table.update({ state: { touches }, updated_at: new Date(Math.max(Date.now(), Date.parse(version) + 1)).toISOString() })
+      .eq('id', ZONE_TOUCH_ROW_ID).eq('updated_at', version).select('id').maybeSingle()
+    if (!saved.error && !saved.data) throw new Error('Supabase: kepemilikan lock berubah')
     if (saved.error) throw new Error(`Supabase write: ${saved.error.message}`)
   }
 }

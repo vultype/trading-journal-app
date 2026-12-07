@@ -1,8 +1,7 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
 import { rankedZones, type Candle, type ZoneTF } from '@/app/terminal/mapping/zones'
-import { trackZoneTouches } from '@/lib/mapping-touches'
-import { formatMappingAlert, mappingRegimeTransition, matchingTouchStructures } from '@/lib/mapping-alert-flow'
+import { advanceRegime, formatMappingAlert } from '@/lib/mapping-alert-flow'
 import { m15MarketRegime } from '@/lib/scalp-market-context'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
@@ -34,61 +33,22 @@ async function notifyMapping(
   sources: Record<ZoneTF, Promise<Candle[]>>,
   quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>,
 ) {
-  const [m5, m15, m30, h1, m1, quote] = await Promise.all([
-    sources.M5.catch(() => []), sources.M15.catch(() => []), sources.M30.catch(() => []), sources.H1.catch(() => []),
-    fetchCandles('M1').catch(() => []), quoteSource,
+  const [m5, m15, m30, h1, quote] = await Promise.all([
+    sources.M5.catch(() => []), sources.M15.catch(() => []), sources.M30.catch(() => []), sources.H1.catch(() => []), quoteSource,
   ])
   const now = Date.now()
   if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
-  const freshQuote = quote?.timestamp && quote.timestamp <= now + 5_000 && now - quote.timestamp < 45_000 ? quote : null
-  const latestM1 = m1.findLast(bar => bar.t + 60_000 <= now)
-  const candleTime = latestM1 ? latestM1.t + 60_000 : null
-  const freshCandle = candleTime !== null && now - candleTime < 90_000
-  const price = freshQuote?.price ?? (freshCandle ? latestM1?.c : undefined)
-  const observedAt = price ? freshQuote?.timestamp ?? candleTime : null
-  const frameM15 = computeTF(toCandles(m15), 900_000, now)
-  const marketRegime = m15MarketRegime(frameM15, now)
-  const bars = { M15: toCandles(m15), M5: toCandles(m5) } as const
-
-  const result = await withZoneTouchState<{ status: 'checked' | 'error'; count: number; pending: number; error?: string }>(async previous => {
-    const { regime, alert } = mappingRegimeTransition(previous?.regimeM15, marketRegime ? {
-      status: marketRegime.status, closedAt: marketRegime.closedAt,
-    } : undefined)
-    const zones = price ? rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, m5.at(-1)?.c ?? price, now) : []
-    const { touches, state } = price && observedAt
-      ? trackZoneTouches(previous?.observedAt ? previous : undefined, zones, m1, price, observedAt)
-      : { touches: [], state: previous ?? { checkedThrough: 0, observedAt: 0, inside: [], zones: [] } }
-    const pending = [...(previous?.notifications ?? [])]
-    if (alert) pending.push(alert)
-    for (const { zone, at, wick } of touches) {
-      // A wick replay reports the candle's opening time. Only use structure available by its close.
-      const touchTime = Math.min(now, wick ? at + 60_000 : at)
-      const aligned = matchingTouchStructures(zone, bars, touchTime)
-      if (aligned.length) pending.push({ type: 'touch', zone, at, wick, aligned })
-    }
-
-    const header = '<b>Datalitiq Mapping · XAU/USD</b>'
-    const footer = '<a href="https://www.datalitiq.com/terminal/mapping">Buka Mapping</a>'
-    const batch: string[] = []
-    let length = header.length + footer.length
-    for (const event of pending) {
-      const message = formatMappingAlert(event)
-      if (length + message.length + 4 > 3800) break
-      batch.push(message)
-      length += message.length + 4
-    }
-
-    if (batch.length) {
-      const telegram = await sendTelegram([header, ...batch, footer].join('\n\n'), chatId)
-      if (!telegram.ok) return {
-        result: { status: 'error', count: 0, error: telegram.error ?? 'Telegram gagal mengirim', pending: pending.length },
-        state: { ...previous, ...state, regimeM15: regime, notifications: pending },
-      }
-    }
-    return {
-      result: { status: 'checked', count: batch.length, pending: pending.length - batch.length },
-      state: { ...previous, ...state, regimeM15: regime, notifications: pending.slice(batch.length) },
-    }
+  const frame = computeTF(toCandles(m15), 900_000, now)
+  const current = m15MarketRegime(frame, now)
+  const price = frame.candles.at(-1)?.c ?? 0
+  const zones = current ? rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, price, current.closedAt) : []
+  const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
+    const state = advanceRegime(previous, current, zones, price)
+    if (!current || state.pending?.at !== current.closedAt || !state.pending)
+      return { state, result: { status: current ? 'checked' : 'stale', count: 0 } }
+    const sent = await sendTelegram(formatMappingAlert(state.pending), chatId)
+    if (!sent.ok) return { state, result: { status: 'error', count: 0, error: sent.error } }
+    return { state: { ...state, pending: undefined }, result: { status: 'checked', count: 1 } }
   })
   return result ?? { status: 'already_running', count: 0 }
 }

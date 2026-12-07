@@ -22,7 +22,8 @@ export function swingLevels(candles: Candle[], left = 3, right = 3, lookback = 7
   return { highs, lows }
 }
 // Replay closed candles so a reload does not reset the confirmed direction.
-function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boundary: number | null; brokenDirection: Dir } {
+function confirmedScalpBias(m5: Candle[], m15: Candle[]) {
+  let brokenAt: number | null = null
   let direction: Dir = 'NETRAL'
   let brokenDirection: Dir = 'NETRAL'
   let boundary: number | null = null
@@ -51,6 +52,7 @@ function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boun
       const protectedLevel = boundary
       const breaks = (price: number) => support ? price < protectedLevel : price > protectedLevel
       if (breaks(prior.c) && breaks(bar.c)) {
+        brokenAt = bar.t + DURATION.M5
         brokenDirection = direction
         brokenCandidate = candidate === direction ? { direction, level: candidateLevel } : undefined
         direction = 'NETRAL'
@@ -74,9 +76,10 @@ function confirmedScalpBias(m5: Candle[], m15: Candle[]): { direction: Dir; boun
       boundary = entryBoundary
       brokenDirection = 'NETRAL'
       brokenCandidate = undefined
+      brokenAt = null
     }
   }
-  return { direction, boundary, brokenDirection }
+  return { direction, boundary, brokenDirection, brokenAt }
 }
 
 export function structureDirection(frame: TFData): Dir {
@@ -101,6 +104,17 @@ function m15RegimeStrength(m15: TFData) {
   })
 }
 
+function sidewaysEvidence(m15: TFData) {
+  const bars = m15.candles.slice(-8)
+  if (bars.length < 8 || bars.some((b,i) => i > 0 && b.t - bars[i-1].t !== DURATION.M15)) return []
+  const overlap = bars.slice(1).filter((b,i) => Math.min(b.h,bars[i].h) > Math.max(b.l,bars[i].l)).length
+  const travel = bars.slice(1).reduce((sum,b,i) => sum + Math.abs(b.c-bars[i].c), 0)
+  const inefficient = travel > 0 && Math.abs(bars[7].c-bars[0].c) <= travel * 0.35
+  if (!inefficient || (overlap < 5 && m15.adxTrend !== 'turun')) return []
+  return ['Dalam 8 candle M15, gerak bersih kecil dibanding total perjalanan harga.',
+    overlap >= 5 ? `${overlap} dari 7 pasangan candle saling tumpang tindih.` : 'ADX melemah dibanding empat candle sebelumnya.']
+}
+
 export function m15MarketRegime(m15: TFData, now: number) {
   if (!scalpFrameFresh(m15, 'M15', now)) return null
   const closedAt = m15.candles.at(-1)!.t + DURATION.M15
@@ -109,15 +123,16 @@ export function m15MarketRegime(m15: TFData, now: number) {
   const directional = trend.phase === 'trending' && structure !== 'NETRAL' && trend.dir.toUpperCase() === structure
   const sideways = mappingSideways(m15, 'ranging')
   if (sideways.range && !sideways.breakout) {
-    return { status: 'sideways' as const, detail: sideways.detail, range: sideways.range, closedAt }
+    return { status: 'sideways' as const, evidence: [], detail: sideways.detail, range: sideways.range, closedAt }
   }
   if (directional && (!sideways.breakout || (sideways.breakout === 'up') === (trend.dir === 'bullish'))) {
-    return { status: trend.dir === 'bullish' ? 'bullish' as const : 'bearish' as const, detail: m15.structure.detail, range: null, closedAt }
+    return { status: trend.dir === 'bullish' ? 'bullish' as const : 'bearish' as const, evidence: sidewaysEvidence(m15), detail: m15.structure.detail, range: null, closedAt }
   }
   return {
     status: 'transition' as const,
+    evidence: sidewaysEvidence(m15),
     detail: sideways.breakout
-      ? `Candle M15 ditutup ${sideways.breakout === 'up' ? 'di atas' : 'di bawah'} range. Arah tren masih menunggu konfirmasi.`
+      ? `Candle M15 ditutup ${sideways.breakout === 'up' ? 'di atas' : 'di bawah'} batas range ${(sideways.breakout === 'up' ? sideways.range?.high : sideways.range?.low)?.toFixed(2)}. Tren ${sideways.breakout === 'up' ? 'naik' : 'turun'} belum terkonfirmasi.`
       : 'Tren dan range M15 belum terkonfirmasi.',
     range: sideways.range,
     closedAt,
@@ -132,7 +147,7 @@ export function scalpMarketContext(tf: Record<TF, TFData>) {
   const h1Label = labels[h1Direction] + (opposed ? ' · Berlawanan' :
     h1Direction !== 'NETRAL' && h1Direction === bias.direction ? ' · Searah' : '')
   const biasLabel = bias.direction === 'NETRAL' && bias.brokenDirection !== 'NETRAL'
-    ? 'Transisi · Struktur batal' : labels[bias.direction]
+    ? `Bias ${labels[bias.brokenDirection].toLowerCase()} batal · ${bias.brokenDirection === 'BULLISH' ? 'Bearish' : 'Bullish'} belum terkonfirmasi` : labels[bias.direction]
 
   const rawRegime = m15RegimeStrength(m15)
   const regime = bias.brokenDirection !== 'NETRAL' ||

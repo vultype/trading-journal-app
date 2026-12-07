@@ -70,6 +70,8 @@ export default function MappingPage() {
   const { loading, userId, isAdmin } = useSubscription()
   const router = useRouter()
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
+  const [showEma, setShowEma] = useState(true)
+  const [showChannel, setShowChannel] = useState(false)
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
   const [now, setNow] = useState(Date.now)
   const [dashboardM5, setDashboardM5] = useState<MappingMomentum | null>(null)
@@ -300,7 +302,7 @@ export default function MappingPage() {
               </div>
             </div>
             {chartCandles.length > 0 ? (
-              <MappingChart key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={chartTimeframe === 'M15' ? marketRegime?.range ?? null : null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
+              <MappingChart overlays={{ showEma, showChannel, setShowEma, setShowChannel, direction: marketRegime?.status, now }} key={chartTimeframe} timeframe={chartTimeframe} target={activeTarget} range={chartTimeframe === 'M15' ? marketRegime?.range ?? null : null} candles={chartCandles} zones={visible} selectedKey={selected ?? undefined} />
             ) : <p role="status" className="grid min-h-[430px] place-items-center rounded-xl border border-white/10 text-sm text-white/65">
               {errors[chartTimeframe] ? `Candle ${chartTimeframe} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTimeframe}…`}
             </p>}
