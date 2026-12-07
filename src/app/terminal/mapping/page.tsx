@@ -7,8 +7,9 @@ import { useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
 import { useSubscription } from '@/hooks/useSubscription'
 import { computeTF, terminalVolatility } from '@/lib/terminal-signal'
-import { m15MarketRegime } from '@/lib/scalp-market-context'
-import { MappingOverallBias } from '@/components/terminal/TradingTerminal'
+import { m15MarketRegime, momentumDirection } from '@/lib/scalp-market-context'
+import { formatXauPips } from '@/lib/xau-pips'
+import { MappingOverallBias, type MappingMomentum } from '@/components/terminal/TradingTerminal'
 import { MappingChart } from './chart'
 import styles from './mapping.module.css'
 import { rankedZones, type Candle } from './zones'
@@ -31,21 +32,12 @@ function summarize(candles: Candle[], duration: number) {
   const last = closed[closed.length - 1]
   if (now - last.t > 2 * duration + 60_000) return null
   const technical = computeTF(closed, duration, now)
-  const diSpread = technical.plusDI - technical.minusDI
-  const comparisons = [
-    technical.ema9.at(-1)! - technical.ema21.at(-1)!,
-    diSpread,
-    technical.rsi > 55 ? 1 : technical.rsi < 45 ? -1 : 0,
-    last.c - closed[closed.length - 15].c,
-  ]
-  const bullish = (comparisons.reduce((sum, value) => sum + (value > 0 ? 1 : value < 0 ? 0 : .5), 0) / comparisons.length) * 100
   const { label: volatility } = terminalVolatility(closed)
   const structure: Direction = technical.structure.label === 'Uptrend' ? 'bullish' :
     technical.structure.label === 'Downtrend' ? 'bearish' : 'neutral'
   return {
     structure,
-    trend: bullish >= 62.5 ? 'Naik' : bullish <= 37.5 ? 'Turun' : 'Datar',
-    bullish, bearish: 100 - bullish, typicalMove: technical.atr,
+    momentum: technical.momentum, typicalMove: technical.atr,
     volatility,
   }
 }
@@ -64,8 +56,8 @@ function topDownDirection(h1?: Direction, m30?: Direction, m15?: Direction, m5?:
   }
 
   const tone = h1 === 'neutral' ? m30 : h1
-  const execution = !m5 ? 'Data M5 belum segar.' : m5 === tone ? 'M5 searah.' :
-    m5 === 'neutral' ? 'M5 masih netral.' : 'M5 berlawanan dengan arah dominan.'
+  const execution = !m5 ? 'Data M5 belum segar.' : m5 === tone ? 'Momentum M5 searah.' :
+    m5 === 'neutral' ? 'Momentum M5 netral.' : 'Momentum M5 berlawanan dengan arah struktur dominan.'
   return {
     tone,
     label: `${directionLabel[tone]} dominan`,
@@ -80,6 +72,7 @@ export default function MappingPage() {
   const [feeds, setFeeds] = useState<Partial<Record<ChartTF, Candle[]>>>({})
   const [chartTimeframe, setChartTimeframe] = useState<ChartTF>('M5')
   const [now, setNow] = useState(Date.now)
+  const [dashboardM5, setDashboardM5] = useState<MappingMomentum | null>(null)
   const [activeTarget, setActiveTarget] = useState<number | null>(null)
   const [errors, setErrors] = useState<Partial<Record<ChartTF, boolean>>>({})
   const [filter, setFilter] = useState<'nearest' | 'all' | 'base' | 'flip'>('nearest')
@@ -179,7 +172,9 @@ export default function MappingPage() {
   const m15 = useMemo(() => summarize(feeds.M15 ?? emptyCandles, 900_000), [feeds.M15])
   const m30 = useMemo(() => summarize(feeds.M30 ?? emptyCandles, 1_800_000), [feeds.M30])
   const h1 = useMemo(() => summarize(feeds.H1 ?? emptyCandles, 3_600_000), [feeds.H1])
-  const topDown = topDownDirection(h1?.structure, m30?.structure, m15?.structure, m5?.structure)
+  const m5Direction = dashboardM5 ? momentumDirection(dashboardM5.score) : null
+  const topDown = topDownDirection(h1?.structure, m30?.structure, m15?.structure,
+    m5Direction === 'BULLISH' ? 'bullish' : m5Direction === 'BEARISH' ? 'bearish' : m5Direction === 'NETRAL' ? 'neutral' : undefined)
   const regimeCandles = feeds.M15 ?? emptyCandles
   const m15Close = now - now % 900_000
   const m15Frame = useMemo(() => computeTF(regimeCandles.map(bar => ({ ...bar, v: 1 })), 900_000, m15Close), [regimeCandles, m15Close])
@@ -231,7 +226,7 @@ export default function MappingPage() {
         </nav>
         {error && <p role="status" className="rounded-lg border border-amber-400/20 bg-amber-400/5 p-3 text-sm text-amber-300">{last ? 'Feed Datalitiq terputus. Level zona menampilkan data terakhir.' : 'Candle M5 belum tersedia. Mencoba lagi otomatis.'}</p>}
         {!last && !error && <p role="status" className="text-sm text-white/65">Mengambil candle M5…</p>}
-        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} regimeCandles={regimeCandles} marketRegime={marketRegime} onOpenM15Chart={openM15Chart} onFocusZone={(key) => {
+        <div id="mapping-setup" className="scroll-mt-24"><MappingOverallBias zones={zones} onTarget={setActiveTarget} onMomentumM5={setDashboardM5} regimeCandles={regimeCandles} marketRegime={marketRegime} onOpenM15Chart={openM15Chart} onFocusZone={(key) => {
           setFilter('all')
           setSelected(key)
           const zone = zones.find(zone => zone.key === key)
@@ -257,7 +252,7 @@ export default function MappingPage() {
             </summary>
             <div className={`space-y-3 border-t border-white/10 p-4 ${styles.disclosureBody}`}>
             <div className={`rounded-xl border p-3 ${styles.marketBadge}`}>
-              <h3 className="text-sm font-semibold">Kesimpulan top-down · {topDown.label}</h3>
+              <h3 className="text-sm font-semibold">Struktur top-down · {topDown.label}</h3>
               <p className="mt-1 text-xs leading-relaxed text-white/80">{topDown.detail}{sidewaysHold ? ' Regime M15 saat ini sideways.' : ''}</p>
             </div>
             <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
@@ -266,22 +261,28 @@ export default function MappingPage() {
                 { tf: 'M30', role: 'Struktur menengah', value: m30 },
                 { tf: 'M15', role: 'Struktur intraday', value: m15 },
                 { tf: 'M5', role: 'Timing setup', value: m5 },
-              ]).map(({ tf, role, value }) => (
-                <div key={tf} className="rounded-xl border border-white/[0.08] bg-[#0b1110] p-3">
-                  <div className="flex flex-wrap items-baseline justify-between gap-1 text-sm font-semibold"><span>{tf} <span className="text-xs font-normal text-white/65">· {role}</span></span>
-                    <span className={value?.structure === 'bullish' ? 'text-emerald-200' : value?.structure === 'bearish' ? 'text-red-200' : 'text-amber-200'}>{value ? directionLabel[value.structure] : 'Data belum tersedia'}</span>
-                  </div>
-                  {value && <>
-                    <div className="mt-2 flex justify-between text-xs tabular-nums">
-                      <span className="text-emerald-400">Bullish {value.bullish}%</span><span className="text-red-400">Bearish {value.bearish}%</span>
-                    </div>
-                    <div aria-hidden="true" className="my-2 h-1.5 overflow-hidden rounded-full bg-red-400/70"><div className="h-full bg-emerald-400" style={{ width: `${value.bullish}%` }} /></div>
-                    <div className="flex justify-between gap-2 text-xs text-white/60"><span>Volatilitas {value.volatility}</span><span className="tabular-nums" title="Rata-rata rentang pergerakan per candle, termasuk gap">Gerak rata-rata {price(value.typicalMove)} poin</span></div>
-                  </>}
-                </div>
-              ))}
+              ]).map(({ tf, role, value }) => {
+                const score = tf === 'M5' ? dashboardM5?.score : value?.momentum
+                const momentum = score === undefined ? null : momentumDirection(score)
+                const momentumLabel = tf === 'M5' ? dashboardM5?.label :
+                  momentum === 'BULLISH' ? 'Bullish' : momentum === 'BEARISH' ? 'Bearish' : momentum === 'NETRAL' ? 'Netral' : null
+                const color = momentum === 'BULLISH' ? 'text-emerald-300' : momentum === 'BEARISH' ? 'text-red-300' : 'text-white/75'
+                return (
+                  <article key={tf} className="min-w-0 rounded-xl border border-white/10 bg-[#0b1110] p-4">
+                    <h4 className="text-sm font-semibold">{tf} <span className="ml-1 text-xs font-normal text-white/65">{role}</span></h4>
+                    <p className="mt-3 text-xs text-white/65">Momentum</p>
+                    <p className={`text-base font-semibold ${color}`}>{momentumLabel ?? 'Data tertunda'}</p>
+                    {score !== undefined && <p className="text-xs tabular-nums text-white/65">Skor {score > 0 ? '+' : ''}{score.toFixed(0)}{tf === 'M5' && dashboardM5 ? ` · Tutup ${time.format(dashboardM5.closedAt)} WIB` : ''}</p>}
+                    <dl className="mt-3 grid gap-1.5 border-t border-white/10 pt-3 text-xs">
+                      <div className="flex justify-between gap-2"><dt className="text-white/65">Struktur harga</dt><dd>{value ? directionLabel[value.structure] : 'Data tertunda'}</dd></div>
+                      <div className="flex justify-between gap-2"><dt className="text-white/65">Volatilitas</dt><dd>{value?.volatility ?? '—'}</dd></div>
+                      <div className="flex justify-between gap-2"><dt className="text-white/65">Rentang rata-rata (ATR)</dt><dd className="tabular-nums">{value ? formatXauPips(value.typicalMove) : '—'}</dd></div>
+                    </dl>
+                  </article>
+                )
+              })}
             </div>
-            <p className="text-xs text-white/50">Label arah membaca struktur harga. Persentase menunjukkan keselarasan indikator pada candle tertutup. Volatilitas membandingkan gerak terbaru dengan kondisi biasanya.</p>
+            <p className="text-xs text-white/65">Arah dominan memakai struktur H1, M30, dan M15. Momentum M5 membaca dorongan harga pada candle tertutup. XAU/USD · 1 pip = $0,10.</p>
             </div>
           </details>
         )}
@@ -332,7 +333,7 @@ export default function MappingPage() {
                     <span className="mt-1 block text-xs text-white/70">{zone.flip
                       ? `Break–retest terkonfirmasi · ${zone.retests ?? 0} uji tambahan`
                       : zone.retests ? `Sudah diuji · ${zone.retests} kali` : 'Fresh · belum diuji ulang'}</span>
-                    <span className="mt-1 block text-xs text-white/55">{gap === 0 ? 'Di dalam zona' : `${price(gap)} poin ke zona`}</span>
+                    <span className="mt-1 block text-xs text-white/55">{gap === 0 ? 'Di dalam zona' : `${formatXauPips(gap)} ke zona`}</span>
                   </button></li>
                 })}
               </ul>

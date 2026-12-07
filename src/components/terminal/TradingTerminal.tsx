@@ -21,6 +21,7 @@ import { toast } from '@/lib/toast'
 import { playChime, type ChimeDir } from '@/lib/chime'
 import { buildProjection, type ProjLevel } from '@/lib/projection'
 import { buildDollarIndex, ageMinutes, FX_PAIRS, STALE_MIN, type FxPair } from '@/lib/dollar-fx'
+import { formatXauPips, xauFromPips, xauToPips } from '@/lib/xau-pips'
 import { m15MarketRegime, scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type Candle as MappingCandle, type RankedZone } from '@/app/terminal/mapping/zones'
@@ -153,7 +154,8 @@ function useLiveXauFeed(includeM1 = false) {
     const m1Id = includeM1 ? setInterval(() => { if (!hidden()) void pollCandles('M1') }, 12_000) : undefined
     const qId = setInterval(() => { if (!hidden()) pollQuote() }, 8_000)
     const eId = setInterval(() => { if (!hidden() && !complete()) missing() }, 10_000)
-    const cId = setInterval(() => { if (complete() && !hidden()) TFS.forEach(pollCandles) }, 60_000)
+    const m5Id = setInterval(() => { if (!hidden()) void pollCandles('M5') }, 6_000)
+    const cId = setInterval(() => { if (complete() && !hidden()) TFS.filter(tf => tf !== 'M5').forEach(pollCandles) }, 60_000)
     const hId = setInterval(() => { if (!hidden()) HTFS.forEach(pollCandles) }, 300_000)
     const onVis = () => {
       if (hidden()) return
@@ -162,7 +164,7 @@ function useLiveXauFeed(includeM1 = false) {
       if (includeM1) void pollCandles('M1')
     }
     document.addEventListener('visibilitychange', onVis)
-    return () => { stopped = true; clearInterval(m1Id); clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
+    return () => { stopped = true; clearInterval(m1Id); clearInterval(m5Id); clearInterval(qId); clearInterval(eId); clearInterval(cId); clearInterval(hId); document.removeEventListener('visibilitychange', onVis) }
   }, [includeM1])
   return { data, status, quoteAt, candlesAt, htfAt, missingTf, mappingCandles, m1 }
 }
@@ -360,7 +362,7 @@ function sessionSummary(candles: Candle[], now: number): SessionRow[] {
     const chg = close - open
     const arah: SessionRow['arah'] = chg > 1.5 ? 'Bullish' : chg < -1.5 ? 'Bearish' : 'Flat'
     // Konvensi XAU/USD: 1 pip = $0.10
-    return { name: x.name, status, arah, open, close, low: lo, high: hi, rangePips: Math.round((hi - lo) * 10) }
+    return { name: x.name, status, arah, open, close, low: lo, high: hi, rangePips: Math.round(xauToPips(hi - lo)) }
   })
 }
 
@@ -903,7 +905,10 @@ const mappingSteps = [
 
 const emptyRegimeZones: RankedZone[] = []
 
-export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles, marketRegime, onOpenM15Chart }: {
+export type MappingMomentum = { score: number; label: string; closedAt: number }
+
+export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5, regimeCandles, marketRegime, onOpenM15Chart }: {
+  onMomentumM5: (momentum: MappingMomentum | null) => void
   regimeCandles: MappingCandle[]
   marketRegime: ReturnType<typeof m15MarketRegime>
   onOpenM15Chart: () => void
@@ -947,6 +952,14 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
   const setup = live.data && context
     ? setupFromFeed(live.data, live.mappingCandles, live.m1, now, !!guard, context)
     : null
+  const m5Score = setup?.fresh ? context?.momentum : undefined
+  const m5Label = setup?.fresh ? context?.momentumLabel : undefined
+  const m5Open = tf?.M5.candles.at(-1)?.t
+  useEffect(() => {
+    onMomentumM5(m5Score !== undefined && m5Label && m5Open !== undefined
+      ? { score: m5Score, label: m5Label, closedAt: m5Open + BAR_MS.M5 }
+      : null)
+  }, [onMomentumM5, m5Score, m5Label, m5Open])
   const quoteFresh = !!quote && quote <= now + 5_000 && now - quote < 45_000 && live.data?.marketState !== 'closed'
   const allowEntry = !!context && !context.confirmation && !!setup?.fresh && context.regime.phase === 'trending' && !context.sideways.hold && !guard
   const quotePrice = live.data?.price
@@ -1068,7 +1081,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
             onClick={() => onFocusZone(zoneKey)}
             className={`${mappingStyles.control} mt-3 flex min-h-11 w-full flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-300/20 bg-emerald-300/5 p-3 text-xs font-semibold text-emerald-200 hover:bg-emerald-300/10`}>
             <span className="border-l-2 border-primary pl-2 text-left"><span className="block text-xs text-white/60">{zone.label}</span><strong className="text-lg tabular-nums text-white">{f2(zone.low)} – {f2(zone.high)}</strong></span><span className="rounded-lg border border-primary/30 px-2 py-1">Lihat zona ↗</span>
-            {gap !== null && <span className="font-normal text-white/60">· {gap === 0 ? 'Dalam zona' : `${f2(gap)} poin`}</span>}
+            {gap !== null && <span className="font-normal text-white/60">· {gap === 0 ? 'Dalam zona' : `${formatXauPips(gap)}`}</span>}
           </button>}
           {!position && tracking?.plannedTarget !== undefined && <p className="mt-2 text-xs tabular-nums text-white/75">
             TP rencana <b className="text-white">{f2(tracking.plannedTarget)}</b> · {tracking.plannedSource}
@@ -1107,10 +1120,10 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
             </summary>
             <dl className={`space-y-3 border-t border-white/10 px-3 py-3 text-sm ${mappingStyles.disclosureBody}`}>
               <div><dt className="font-semibold text-white">Pemicu M1</dt><dd className="mt-1 text-white/75">Setelah zona tersentuh, candle M1 konfirmasi harus tutup di atas high candle sentuhan untuk BUY, atau di bawah low-nya untuk SELL. Harga juga harus masih berada di sisi pemicu yang sesuai.</dd></div>
-              <div><dt className="font-semibold text-white">Ruang ke TP</dt><dd className="mt-1 text-white/75">Jarak dari harga entry ke target dibandingkan dengan jarak ke batas batal. Minimum 2R. Jika risiko 1 poin, target perlu memberi setidaknya 2 poin potensi hasil, dengan biaya ikut dihitung bila tersedia.</dd></div>
+              <div><dt className="font-semibold text-white">Ruang ke TP</dt><dd className="mt-1 text-white/75">Jarak dari harga entry ke target dibandingkan dengan jarak ke batas batal. Minimum 2R. Jika risiko 10 pips, target perlu memberi setidaknya 20 pips potensi hasil, dengan biaya ikut dihitung bila tersedia.</dd></div>
             </dl>
           </details>
-          <p className="text-xs text-white/55">{mappingCost === null ? 'Spread dan biaya belum tersedia. Perhitungan memakai RR kotor.' : `Estimasi spread dan biaya ${f2(mappingCost)} poin.`}</p>
+          <p className="text-xs text-white/55">{mappingCost === null ? 'Spread dan biaya belum tersedia. Perhitungan memakai RR kotor.' : `Estimasi spread dan biaya ${formatXauPips(mappingCost)}.`}</p>
           {entryPlan && (position || !blocker) && <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/5 p-3 text-xs tabular-nums">
             <p className="font-semibold text-emerald-300">Rentang entry {f2(entryPlan.entryBand.low)}–{f2(entryPlan.entryBand.high)}</p>
             <p className="mt-1 text-white/75">Batas batal {f2(entryPlan.stop)} · TP {f2(entryPlan.target)} · Berlaku sampai {updateTime(entryPlan.expiresAt)} WIB</p>
@@ -1155,7 +1168,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
                     </div>
                     {fill !== null && <div className="mt-2.5">
                       <div role="meter" aria-label={`Jarak ${side} ke zona`} aria-valuemin={0} aria-valuemax={100}
-                        aria-valuenow={Math.round(fill)} aria-valuetext={distance === 0 ? 'Di zona' : `${f2(distance ?? 0)} poin`}
+                        aria-valuenow={Math.round(fill)} aria-valuetext={distance === 0 ? 'Di zona' : `${formatXauPips(distance ?? 0)}`}
                         className="relative h-2 rounded-full bg-gradient-to-r from-emerald-500/60 via-white/20 to-amber-400/70">
                         <span aria-hidden="true" className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b1110] bg-white shadow motion-safe:transition-[left] motion-safe:duration-200"
                           style={{ left: `clamp(6px, ${fill}%, calc(100% - 6px))` }} />
@@ -1166,7 +1179,7 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, regimeCandles
                   <div className={`space-y-1.5 border-t border-white/10 px-3 py-2.5 text-xs text-white/80 ${mappingStyles.disclosureBody}`}>
                     {zone ? <>
                       <p>{zone.label} · <span className="tabular-nums">{f2(zone.low)}–{f2(zone.high)}</span></p>
-                      {distance !== null && <p>{distance === 0 ? 'Harga berada di dalam zona.' : `Jarak ${f2(distance)} poin ke tepi zona.`}</p>}
+                      {distance !== null && <p>{distance === 0 ? 'Harga berada di dalam zona.' : `Jarak ${formatXauPips(distance)} ke tepi zona.`}</p>}
                       <button type="button" className={`${mappingStyles.control} min-h-11 rounded-md font-semibold text-emerald-200 hover:underline`} onClick={() => onFocusZone(zone.key)}>Lihat zona ↗</button>
                     </> : <p>Belum ada zona acuan {side}.</p>}
                     {opposite && <p>Harga menyentuh {opposite.label} di sisi lawan.</p>}
@@ -1992,7 +2005,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           <p className="flex items-center gap-1 text-[9px] uppercase tracking-wider text-white/35 mb-0.5"><Flame size={10} /> Volatilitas</p>
           <p className={`text-xl font-black leading-none ${volLabel === 'Tinggi' ? 'text-amber-400' : volLabel === 'Rendah' ? 'text-sky-400' : 'text-emerald-400'}`}>{volLabel}</p>
           <p className="text-[9px] text-white/40 mt-1 tabular-nums">rasio {volRatio.toFixed(2)}× vs rata-rata</p>
-          <p className="text-[9px] text-white/40 mt-0.5 tabular-nums">ATR M5 ${feed.tf.M5.atr.toFixed(2)} · M15 ${feed.tf.M15.atr.toFixed(2)}</p>
+          <p className="text-[9px] text-white/40 mt-0.5 tabular-nums">ATR M5 {formatXauPips(feed.tf.M5.atr)} · M15 {formatXauPips(feed.tf.M15.atr)}</p>
         </div>
       </div>
       <p className="text-[9px] uppercase tracking-wider text-white/35 mb-1">RSI per Timeframe</p>
@@ -2020,7 +2033,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             <span className={`shrink-0 rounded px-1 py-0.5 text-[8px] font-bold tracking-wide ${badgeCls}`}>{badge}</span>
             {z.priority && <span className="rounded bg-primary/15 px-1 py-0.5 text-[8px] text-primary">Prioritas tinggi</span>}
           </span>
-          <span className={`shrink-0 text-[10px] font-bold tabular-nums ${z.inside ? 'text-amber-400' : 'text-white/40'}`}>{z.inside ? 'DI DALAM ZONA' : `${z.dist >= 0 ? '+' : ''}${z.dist.toFixed(1)} poin`}</span>
+          <span className={`shrink-0 text-[10px] font-bold tabular-nums ${z.inside ? 'text-amber-400' : 'text-white/40'}`}>{z.inside ? 'DI DALAM ZONA' : `${z.dist >= 0 ? '+' : ''}${formatXauPips(z.dist)}`}</span>
         </div>
         <p className="text-[11px] font-bold tabular-nums text-white/85 mt-0.5">{f2(z.low)} – {f2(z.high)}</p>
       </div>
@@ -2174,7 +2187,7 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
           <div className="space-y-1.5">{resZones.slice().reverse().map((z, i) => <ZonaRow key={`r${i}`} z={z} />)}</div>
           <div className="flex items-center gap-2 py-0.5"><span className="text-[10px] font-black text-primary shrink-0">HARGA</span><div className="flex-1 h-px bg-primary/40" /><span className="text-sm font-black text-primary tabular-nums">{f2(feed.price)}</span></div>
           <div className="space-y-1.5">{supZones.map((z, i) => <ZonaRow key={`s${i}`} z={z} />)}</div>
-          {nearest && <p className="text-[9px] text-white/40 mt-1 pt-2 border-t border-white/5">Zona terdekat: <b className={nearest.kind === 'res' ? 'text-red-400' : 'text-emerald-400'}>{nearest.label}</b> {nearest.inside ? '— harga sedang di dalamnya (rawan pantul/tembus).' : `${Math.abs(nearest.dist).toFixed(1)} poin ${nearest.dist >= 0 ? 'di atas' : 'di bawah'}.`} Scalping: cari pantulan di support / rejeksi di resistance.</p>}
+          {nearest && <p className="text-[9px] text-white/40 mt-1 pt-2 border-t border-white/5">Zona terdekat: <b className={nearest.kind === 'res' ? 'text-red-400' : 'text-emerald-400'}>{nearest.label}</b> {nearest.inside ? '— harga sedang di dalamnya (rawan pantul/tembus).' : `${formatXauPips(Math.abs(nearest.dist))} ${nearest.dist >= 0 ? 'di atas' : 'di bawah'}.`} Scalping: cari pantulan di support / rejeksi di resistance.</p>}
         </div>
       ) : <div className="flex items-center justify-center py-6 text-white/30 text-[11px] gap-2">{zoneTf === 'M3' && m3Candles === null ? 'Memuat candle M3…' : zoneTf === 'M3' && !m3Candles?.length ? 'Candle M3 belum tersedia.' : 'Belum ada zona swing pada timeframe ini.'}</div>}
     </Panel>
@@ -2480,8 +2493,8 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
               </span>
             )}
             <label className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] text-white/45">
-              Spread $
-              <input type="number" step="0.05" min="0" value={spread || ''} placeholder="0.30" onChange={e => saveSpread(parseFloat(e.target.value) || 0)}
+              Spread (pips)
+              <input type="number" step="0.1" min="0" value={spread ? Number(xauToPips(spread).toFixed(6)) : ''} placeholder="3" onChange={e => saveSpread(xauFromPips(parseFloat(e.target.value) || 0))}
                 className="w-11 bg-transparent text-[9px] font-bold text-white/80 outline-none placeholder:text-white/25" />
             </label>
           </div>

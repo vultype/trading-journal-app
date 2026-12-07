@@ -84,7 +84,7 @@ export function structureDirection(frame: TFData): Dir {
     frame.structure.label === 'Downtrend' ? 'BEARISH' : 'NETRAL'
 }
 
-function momentumDirection(score: number): Dir {
+export function momentumDirection(score: number): Dir {
   return score > 15 ? 'BULLISH' : score < -15 ? 'BEARISH' : 'NETRAL'
 }
 
