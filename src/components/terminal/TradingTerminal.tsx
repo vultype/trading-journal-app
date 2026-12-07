@@ -26,6 +26,7 @@ import { formatXauPips, xauFromPips, xauToPips } from '@/lib/xau-pips'
 import { m15MarketRegime, momentumDirection, scalpCandlesFresh, scalpMarketContext, structureDirection, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones, marketLocation, type Candle as MappingCandle, type RankedZone } from '@/app/terminal/mapping/zones'
+import { MappingIntermarket, useMappingIntermarket } from './MappingIntermarket'
 import mappingStyles from '@/app/terminal/mapping/mapping.module.css'
 import { MappingChart } from '@/app/terminal/mapping/chart'
 import { mappingCost, mappingEntryRR, withinMappingEntry } from '@/lib/mapping-entry'
@@ -924,12 +925,12 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
   const now = useClock()
   const live = useLiveXauFeed(true)
   const cross = useCrossAsset()
-  const { map: macro } = useMacro()
+  const intermarket = useMappingIntermarket(now)
   const calendar = useCalendar()
   const result = useMemo(() => {
     if (!live.data) return null
-    return terminalBias(live.data.tf, macro, cross, now)
-  }, [live.data, macro, cross, now])
+    return scores(live.data.tf, null, null, riskOnScore(cross, usMarketOpen(now)), null, null, intermarket?.score ?? 0)
+  }, [live.data, cross, now, intermarket])
   const [setupAudio, setSetupAudio] = useState(false)
   const previousStage = useRef<string | null>(null)
   const [inspectedStep, setInspectedStep] = useState<number | null>(null)
@@ -1226,15 +1227,16 @@ export function MappingOverallBias({ zones, onFocusZone, onTarget, onMomentumM5,
                 <dd className={`mt-1.5 break-words font-semibold ${mappingStyles.directionText}`}>{value}</dd>
               </div>)}
           </dl>
+          <MappingIntermarket data={intermarket} bias={structureFresh ? direction : 'NETRAL'} />
           <details className={`group mt-4 rounded-xl border border-white/10 ${mappingStyles.disclosure}`}>
             <summary className={`${mappingStyles.control} flex min-h-12 items-center justify-between gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold [&::-webkit-details-marker]:hidden`}>
               Faktor penggerak XAU/USD <ChevronDown size={15} aria-hidden="true" className="shrink-0 text-white/75 motion-safe:transition-transform group-open:rotate-180" />
             </summary>
             <div className={`border-t border-white/10 p-3 ${mappingStyles.disclosureBody}`}>
-            <p className="text-xs text-white/70">Skor lintas aset {Math.round(result.overall)} · Keyakinan model {result.confidence}%</p>
+            <p className="text-xs text-white/70">{intermarket?.score != null && structureFresh ? `Skor lintas aset ${Math.round(result.overall)} · Keyakinan model ${result.confidence}%` : 'Skor lintas aset menunggu data struktur dan intermarket'}</p>
             <dl className="mt-2 grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
               {([
-                ['Makro', result.macro, 'Dolar AS dan yield obligasi', !!(macro?.dollar || macro?.us10y || macro?.realyield)],
+                ['Makro', result.macro, 'Broad USD, US02Y, dan US10Y harian', intermarket?.score != null],
                 ['Teknikal', result.tech, 'Arah indikator M5, M15, H1', structureFresh && !!setup?.fresh],
                 ['Sentimen', result.senti, 'Selera risiko lintas aset', !!(cross.spy || cross.qqq || cross.vixy || cross.btc)],
               ] as const).map(([label, score, source, available]) => {
