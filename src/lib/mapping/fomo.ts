@@ -1,6 +1,6 @@
 // Risiko FOMO = seberapa jauh harga sudah "lari" sehingga entry searah gerak
 // berarti mengejar. Skor 0–100 per sisi dari lima faktor terukur:
-//   • Jarak dari EMA20 M15 (ATR)          bobot 30%
+//   • Jarak dari EMA20 M15 (ATR)          bobot 30%   (tampilan: dolar, bukan ATR)
 //   • Jarak dari VWAP sesi (ATR)          bobot 20%
 //   • Posisi di range 20 candle M15       bobot 20%
 //   • Dorongan 3 candle M5 terakhir (ATR) bobot 15%
@@ -9,9 +9,19 @@
 // berbalik, jadi skor tinggi = jangan kejar, tunggu pullback ke zona.
 import { atrSeries, clamp, emaSeries, sessionVwap, type Bar } from './core'
 import type { RankedZone } from './zones'
+import { usd } from './words'
 
 export type FomoFactor = { key: string; label: string; detail: string; value: number; weight: number }
-export type FomoSide = { score: number; level: 'Rendah' | 'Sedang' | 'Tinggi'; factors: FomoFactor[]; top: FomoFactor | null }
+export type FomoSide = {
+  score: number
+  level: 'Rendah' | 'Sedang' | 'Tinggi'
+  /** Kata singkat: Aman / Hati-hati / Jangan kejar. */
+  verdict: 'Aman' | 'Hati-hati' | 'Jangan kejar'
+  /** Satu kalimat penjelasan untuk trader. */
+  explain: string
+  factors: FomoFactor[]
+  top: FomoFactor | null
+}
 export type FomoResult = { buy: FomoSide; sell: FomoSide; atr: number; ema20: number; vwap: number | null }
 
 export function fomoRisk(price: number, m15: Bar[], m5: Bar[], zones: RankedZone[]): FomoResult | null {
@@ -36,15 +46,21 @@ export function fomoRisk(price: number, m15: Bar[], m5: Bar[], zones: RankedZone
     const own = zones.filter(zone => zone.kind === (buy ? 'demand' : 'supply')).sort((a, b) => a.distance - b.distance)[0]
     const zoneGap = own ? own.distance / atr15 : null
     const factors: FomoFactor[] = [
-      { key: 'ema', label: 'Jarak dari EMA20 M15', detail: `${emaGap >= 0 ? '+' : ''}${emaGap.toFixed(1)}×ATR`, value: clamp(emaGap / 2.5, 0, 1), weight: 0.3 },
-      { key: 'vwap', label: 'Jarak dari VWAP sesi', detail: vwap === null ? 'VWAP belum ada' : `${vwapGap >= 0 ? '+' : ''}${vwapGap.toFixed(1)}×ATR`, value: clamp(vwapGap / 3, 0, 1), weight: 0.2 },
-      { key: 'range', label: buy ? 'Dekat puncak range M15' : 'Dekat dasar range M15', detail: `${Math.round(edge * 100)}% dari range 20 candle`, value: clamp((edge - 0.5) / 0.5, 0, 1), weight: 0.2 },
-      { key: 'push', label: 'Dorongan 3 candle M5', detail: `${(push * sign) >= 0 ? '+' : ''}${(push * sign).toFixed(1)}×ATR M5`, value: clamp(push * sign / 1.5, 0, 1), weight: 0.15 },
-      { key: 'zone', label: buy ? 'Jarak ke demand terdekat' : 'Jarak ke supply terdekat', detail: zoneGap === null ? 'Belum ada zona searah' : `${zoneGap.toFixed(1)}×ATR`, value: zoneGap === null ? 0.7 : clamp(zoneGap / 3, 0, 1), weight: 0.15 },
+      { key: 'ema', label: 'Jarak dari rata-rata 20 candle M15', detail: `${usd(price - ema20)} ${price >= ema20 ? 'di atas' : 'di bawah'}`, value: clamp(emaGap / 2.5, 0, 1), weight: 0.3 },
+      { key: 'vwap', label: 'Jarak dari harga rata-rata hari ini (VWAP)', detail: vwap === null ? 'belum ada' : `${usd(price - vwap)} ${price >= vwap ? 'di atas' : 'di bawah'}`, value: clamp(vwapGap / 3, 0, 1), weight: 0.2 },
+      { key: 'range', label: buy ? 'Dekat puncak 5 jam terakhir' : 'Dekat dasar 5 jam terakhir', detail: `posisi ${Math.round(edge * 100)}%`, value: clamp((edge - 0.5) / 0.5, 0, 1), weight: 0.2 },
+      { key: 'push', label: 'Lonjakan 15 menit terakhir', detail: `${usd(price - recent[0].o)} ${price >= recent[0].o ? 'naik' : 'turun'}`, value: clamp(push * sign / 1.5, 0, 1), weight: 0.15 },
+      { key: 'zone', label: buy ? 'Jarak ke demand terdekat' : 'Jarak ke supply terdekat', detail: own ? (own.distance === 0 ? 'di dalam zona' : usd(own.distance)) : 'belum ada zona', value: zoneGap === null ? 0.7 : clamp(zoneGap / 3, 0, 1), weight: 0.15 },
     ]
     const score = Math.round(factors.reduce((sum, factor) => sum + factor.value * factor.weight, 0) * 100)
     const top = [...factors].sort((a, b) => b.value * b.weight - a.value * a.weight)[0]
-    return { score, level: score >= 60 ? 'Tinggi' : score >= 35 ? 'Sedang' : 'Rendah', factors, top: top.value > 0.05 ? top : null }
+    const level: FomoSide['level'] = score >= 60 ? 'Tinggi' : score >= 35 ? 'Sedang' : 'Rendah'
+    const act = buy ? 'buy' : 'sell'
+    const verdict = level === 'Tinggi' ? 'Jangan kejar' : level === 'Sedang' ? 'Hati-hati' : 'Aman'
+    const explain = level === 'Tinggi' ? `Harga sudah lari jauh — entry ${act} sekarang berarti mengejar dan rawan berbalik. Tunggu pullback.`
+      : level === 'Sedang' ? `Harga mulai menjauh dari rata-rata. Entry ${act} sebaiknya menunggu pullback kecil.`
+        : `Harga belum lari jauh, entry ${act} bukan mengejar.`
+    return { score, level, verdict, explain, factors, top: top.value > 0.05 ? top : null }
   }
   return { buy: side(true), sell: side(false), atr: atr15, ema20, vwap }
 }

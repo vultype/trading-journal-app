@@ -9,7 +9,15 @@ import { formatXauPips } from './xau-pips'
 export type MarketRegimeStatus = 'sideways' | 'transition' | 'bullish' | 'bearish'
 type Observation = { status: MarketRegimeStatus; closedAt: number }
 type Alert = { from: 'sideways' | 'transition'; to: 'bullish' | 'bearish'; at: number; zone: string; bias?: Direction }
-export type MappingAlertState = { version: 2; regimeM15?: Observation; pending?: Alert }
+export type TouchAlert = { direction: 'bullish' | 'bearish'; zoneId: string; label: string; low: number; high: number; distal: number; price: number; at: number; title: string; bias?: Direction }
+export type MappingAlertState = {
+  version: 2
+  regimeM15?: Observation
+  pending?: Alert
+  /** zoneId → waktu notif sentuh terakhir (ms). Satu notif per zona per 4 jam. */
+  touched?: Record<string, number>
+  pendingTouch?: TouchAlert
+}
 
 /** Zona searah regime yang paling dekat dengan harga. */
 export function nearestRegimeZone(zones: RankedZone[], status: string | undefined) {
@@ -23,7 +31,7 @@ export function advanceRegime(previous: MappingAlertState | undefined, current: 
   const state: MappingAlertState = previous?.version === 2 ? previous : { version: 2 }
   const prior = state.regimeM15
   if (!current || (prior && current.closedAt <= prior.closedAt)) return state
-  const next: MappingAlertState = { version: 2, regimeM15: current }
+  const next: MappingAlertState = { version: 2, regimeM15: current, ...(state.touched ? { touched: state.touched } : {}) }
   if (!prior || current.closedAt - prior.closedAt !== 900_000 ||
       (prior.status !== 'transition' && prior.status !== 'sideways') ||
       (current.status !== 'bullish' && current.status !== 'bearish')) return next
@@ -44,4 +52,43 @@ export function formatMappingAlert(event: Alert) {
   return ['XAU/USD · Regime M15', (event.from === 'sideways' ? 'Sideways' : 'Transisi') + ' → Trending ' + (bullish ? 'Bullish' : 'Bearish'),
     'Candle tutup ' + time + ' WIB', 'Alasan: efisiensi gerak, ADX, dan kemiringan EMA20 M15 searah ' + (bullish ? 'naik' : 'turun'),
     ...(bias ? [bias] : []), event.zone, 'Buka Mapping: https://www.datalitiq.com/terminal/mapping'].join('\n')
+}
+
+const TOUCH_COOLDOWN = 4 * 3_600_000
+
+/**
+ * Notif "kesimpulan searah + harga menyentuh zona": dikirim sekali per zona
+ * per 4 jam. `signal` berasal dari zoneTouchSignal (src/lib/mapping/summary.ts).
+ */
+export function advanceTouch(
+  state: MappingAlertState,
+  signal: { direction: 'bullish' | 'bearish'; zone: RankedZone; verdict: { title: string } } | null,
+  price: number,
+  now: number,
+  bias?: Direction,
+): MappingAlertState {
+  const touched = Object.fromEntries(Object.entries(state.touched ?? {}).filter(([, at]) => now - at < TOUCH_COOLDOWN))
+  const next: MappingAlertState = { ...state, touched, pendingTouch: undefined }
+  if (!signal || touched[signal.zone.id]) return next
+  const { zone } = signal
+  next.pendingTouch = {
+    direction: signal.direction, zoneId: zone.id, label: zone.label, low: zone.low, high: zone.high, distal: zone.distal,
+    price, at: now, title: signal.verdict.title, bias,
+  }
+  return next
+}
+
+export function formatTouchAlert(event: TouchAlert) {
+  const buy = event.direction === 'bullish'
+  const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).format(event.at)
+  const bias = !event.bias || event.bias === 'neutral' ? 'D1/H4: netral.'
+    : event.bias === event.direction ? 'D1/H4: searah ✅' : 'D1/H4: BERLAWANAN — ambil target pendek.'
+  return [
+    `XAU/USD · Harga di zona ${buy ? 'BUY' : 'SELL'} ${buy ? '🟢' : '🔴'}`,
+    event.title,
+    `${event.label} ${event.low.toFixed(2)}–${event.high.toFixed(2)} · harga ${event.price.toFixed(2)} (${time} WIB)`,
+    `Cari konfirmasi ${buy ? 'buy' : 'sell'} di M1/M5. Batal bila M15 close ${buy ? 'di bawah' : 'di atas'} ${event.distal.toFixed(2)} (${formatXauPips(Math.abs(event.price - event.distal))} dari harga).`,
+    bias,
+    'Buka Mapping: https://www.datalitiq.com/terminal/mapping',
+  ].join('\n')
 }

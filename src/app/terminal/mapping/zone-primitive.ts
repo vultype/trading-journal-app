@@ -9,7 +9,7 @@ import type {
 
 export type ChartZone = {
   id: string
-  kind: 'demand' | 'supply'
+  kind: 'demand' | 'supply' | 'range'
   low: number
   high: number
   start: UTCTimestamp
@@ -22,6 +22,7 @@ export type ChartZone = {
 const COLORS = {
   demand: { fill: 'rgba(52, 211, 153, 0.13)', strong: 'rgba(52, 211, 153, 0.24)', line: 'rgba(52, 211, 153, 0.75)', text: '#6ee7b7' },
   supply: { fill: 'rgba(248, 113, 113, 0.13)', strong: 'rgba(248, 113, 113, 0.24)', line: 'rgba(248, 113, 113, 0.75)', text: '#fca5a5' },
+  range: { fill: 'rgba(56, 189, 248, 0.07)', strong: 'rgba(56, 189, 248, 0.12)', line: 'rgba(125, 211, 252, 0.8)', text: '#7dd3fc' },
 }
 
 class ZoneRenderer implements ISeriesPrimitivePaneRenderer {
@@ -49,11 +50,11 @@ class ZoneRenderer implements ISeriesPrimitivePaneRenderer {
         ctx.fillRect(left, y1, width - left, height)
         ctx.strokeStyle = palette.line
         ctx.lineWidth = Math.max(1, Math.round((emphasis ? 2 : 1) * hr))
-        ctx.setLineDash(zone.status === 'tested' || zone.status === 'broken' ? [4 * hr, 3 * hr] : [])
+        ctx.setLineDash(zone.kind === 'range' || zone.status === 'tested' || zone.status === 'broken' ? [4 * hr, 3 * hr] : [])
         ctx.strokeRect(left + ctx.lineWidth / 2, y1 + ctx.lineWidth / 2, width - left - ctx.lineWidth, height - ctx.lineWidth)
         ctx.setLineDash([])
         ctx.globalAlpha = 1
-        labels.push({ y: (y1 + y2) / 2, text: zone.label, color: palette.text, selected: zone.selected })
+        if (zone.label) labels.push({ y: (y1 + y2) / 2, text: zone.label, color: palette.text, selected: zone.selected })
       }
       // Label di tepi kanan, disusun agar tidak saling menimpa.
       const fontSize = Math.round(11 * vr)

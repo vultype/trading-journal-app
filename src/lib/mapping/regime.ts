@@ -15,6 +15,7 @@
 //   • Perubahan status butuh 3 candle berturut-turut (1 candle bila skor ≥ 75).
 import { adxSeries, atrSeries, clamp, efficiencyAt, emaSeries, type Bar } from './core'
 
+import { move, usd } from './words'
 export type RegimeState = 'bullish' | 'bearish' | 'sideways' | 'transition'
 export type RegimePoint = { t: number; state: RegimeState; strength: number }
 export type RegimeResult = {
@@ -32,7 +33,7 @@ export type RegimeResult = {
   potentialSideways: boolean
   /** ATR 7 candle dibanding ATR 40 candle. < 0,7 = market sepi. */
   activity: number
-  rangeStats: { touchesTop: number; touchesBottom: number; widthAtr: number } | null
+  rangeStats: { touchesTop: number; touchesBottom: number; widthAtr: number; width: number } | null
   metrics: { er: number; adx: number; slope: number; rangeAtr: number; atr: number; ema20: number }
 }
 
@@ -85,17 +86,20 @@ export function regimeSeries(bars: Bar[], duration: number, params = REGIME_PARA
     touchesTop: window.filter(bar => bar.h >= range.high - tolerance).length,
     touchesBottom: window.filter(bar => bar.l <= range.low + tolerance).length,
     widthAtr: (range.high - range.low) / atrNow,
+    width: range.high - range.low,
   } : null
   const previous = [...history].reverse().find(point => point.state !== state)?.state ?? null
   const potentialSideways = state === 'transition' && last.strength < params.stay && last.rangeAtr <= params.rangeAtr + 1.5
   const slow = atrSeries(bars, 40).at(-1) || atrNow
   const fast = atrSeries(bars, 7).at(-1) || atrNow
   const activity = fast / slow
+  const slopeUsd = Math.abs(last.slope) * atrNow
   const reasons = [
-    `Efisiensi gerak ${last.er.toFixed(2)} ${last.er >= 0.4 ? '(lurus)' : last.er <= 0.2 ? '(bolak-balik)' : '(sedang)'}`,
-    `ADX ${last.adx.toFixed(0)} ${last.adx >= 25 ? '(tren kuat)' : last.adx < 18 ? '(tren lemah)' : '(menengah)'}`,
-    `EMA20 ${Math.abs(last.slope) < params.minSlope ? 'datar' : last.slope > 0 ? 'naik' : 'turun'} ${Math.abs(last.slope).toFixed(2)}×ATR / 5 candle`,
-    `Range 12 candle ${last.rangeAtr.toFixed(1)}×ATR`,
+    `Gerak harga ${last.er >= 0.4 ? 'lurus searah' : last.er <= 0.2 ? 'bolak-balik (choppy)' : 'cukup searah'} — efisiensi ${Math.round(last.er * 100)}%`,
+    `Kekuatan tren (ADX) ${last.adx.toFixed(0)} — ${last.adx >= 25 ? 'kuat' : last.adx < 18 ? 'lemah' : 'menengah'}`,
+    Math.abs(last.slope) < params.minSlope ? `Rata-rata 20 candle (EMA20) datar — hanya bergeser ${usd(slopeUsd)} dalam 5 candle`
+      : `Rata-rata 20 candle (EMA20) ${last.slope > 0 ? 'naik' : 'turun'} ${usd(slopeUsd)} dalam 5 candle`,
+    `Rentang 3 jam terakhir (12 candle M15): ${move(last.rangeAtr * atrNow)}`,
   ]
   const confidence = state === 'sideways' ? clamp(100 - last.strength, 0, 100)
     : state === 'transition' ? clamp(50 - Math.abs(last.strength - 47) , 20, 50) : last.strength
@@ -134,7 +138,7 @@ export function regimeVerdict(regime: RegimeResult, price: number, htf: 'bullish
       return {
         tone: 'warning',
         title: `Trend ${word[regime.state]} melemah · jangan ${buy ? 'buy' : 'sell'} dulu`,
-        advice: `Kekuatan tren turun ke ${regime.strength}${wrongSide ? ` dan harga sudah ${buy ? 'di bawah' : 'di atas'} EMA20 M15` : ''}. Tunggu tren berlanjut lagi, atau status berubah (sideways / berbalik).`,
+        advice: `Kekuatan tren turun ke ${regime.strength}${wrongSide ? ` dan harga sudah ${buy ? 'di bawah' : 'di atas'} rata-rata 20 candle M15 (EMA20)` : ''}. Tunggu tren berlanjut lagi, atau status berubah (sideways / berbalik).`,
       }
     }
     return {
@@ -146,7 +150,7 @@ export function regimeVerdict(regime: RegimeResult, price: number, htf: 'bullish
   if (regime.state === 'sideways') {
     return {
       tone: 'neutral', title: 'Market sideways, wait and see dulu',
-      advice: regime.range ? `Range ${regime.range.low.toFixed(2)}–${regime.range.high.toFixed(2)}. Hindari tengah range; kalau mau scalping, buy dekat batas bawah dan sell dekat batas atas dengan stop ketat, atau tunggu breakout + retest.` : 'Tunggu breakout + retest sebelum mengikuti arah.',
+      advice: regime.range ? `Harga bolak-balik di range 3 jam terakhir (12 candle M15) ${regime.range.low.toFixed(2)}–${regime.range.high.toFixed(2)}, lebar ${move(regime.range.high - regime.range.low)}. Hindari tengah range; kalau mau scalping, buy dekat batas bawah dan sell dekat batas atas dengan stop ketat, atau tunggu breakout + retest.` : 'Tunggu breakout + retest sebelum mengikuti arah.',
     }
   }
   // Transisi: jelaskan dari mana dan mau ke mana.

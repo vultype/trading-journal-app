@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
-import { advanceRegime, formatMappingAlert } from '@/lib/mapping-alert-flow'
+import { advanceRegime, advanceTouch, formatMappingAlert, formatTouchAlert } from '@/lib/mapping-alert-flow'
+import { zoneTouchSignal } from '@/lib/mapping/summary'
 import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from '@/lib/mapping/core'
 import { regimeSeries } from '@/lib/mapping/regime'
 import { dominantBias, readTimeframe } from '@/lib/mapping/trend'
@@ -46,15 +47,29 @@ async function notifyMapping(
   const current = regime ? { status: regime.state, closedAt: regime.closedAt } : null
   const price = quote?.price ?? closed.M15.at(-1)?.c ?? 0
   const refAtr = atrSeries(closed.M15).at(-1) ?? 0
-  const zones = current ? rankZones({ M15: detectZones(closed.M15, 'M15'), M30: detectZones(closed.M30, 'M30'), H1: detectZones(closed.H1, 'H1'), H4: detectZones(closed.H4, 'H4') }, price, refAtr) : []
+  // Zona M15/M30 — sama dengan halaman Mapping (gaya scalping).
+  const zones = current ? rankZones({ M15: detectZones(closed.M15, 'M15'), M30: detectZones(closed.M30, 'M30') }, price, refAtr) : []
+  const quoteLive = !!quote?.timestamp && now - quote.timestamp < 120_000
   const bias = dominantBias(readTimeframe(closed.D1, 'D1'), readTimeframe(closed.H4, 'H4')).direction
   const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
-    const state = advanceRegime(previous, current, zones, bias)
-    if (!current || state.pending?.at !== current.closedAt || !state.pending)
-      return { state, result: { status: current ? 'checked' : 'stale', count: 0 } }
-    const sent = await sendTelegram(formatMappingAlert(state.pending), chatId)
-    if (!sent.ok) return { state, result: { status: 'error', count: 0, error: sent.error } }
-    return { state: { ...state, pending: undefined }, result: { status: 'checked', count: 1 } }
+    let state = advanceRegime(previous, current, zones, bias)
+    let count = 0
+    if (current && state.pending?.at === current.closedAt) {
+      const sent = await sendTelegram(formatMappingAlert(state.pending), chatId)
+      if (!sent.ok) return { state, result: { status: 'error', count, error: sent.error } }
+      state = { ...state, pending: undefined }
+      count++
+    }
+    // Kesimpulan searah + harga menyentuh zona searah → notif (butuh harga live).
+    const signal = quoteLive ? zoneTouchSignal(regime, zones, price, bias) : null
+    state = advanceTouch(state, signal, price, now, bias)
+    if (state.pendingTouch) {
+      const sent = await sendTelegram(formatTouchAlert(state.pendingTouch), chatId)
+      if (!sent.ok) return { state: { ...state, pendingTouch: undefined }, result: { status: 'error', count, error: sent.error } }
+      state = { ...state, touched: { ...state.touched, [state.pendingTouch.zoneId]: now }, pendingTouch: undefined }
+      count++
+    }
+    return { state, result: { status: current ? 'checked' : 'stale', count } }
   })
   return result ?? { status: 'already_running', count: 0 }
 }

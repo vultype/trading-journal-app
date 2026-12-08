@@ -20,8 +20,8 @@ const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', 
 const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean }
-export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean }
+export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean; group?: 'levels' | 'range' }
+export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean; range: boolean }
 export type ZoneInput = Omit<ChartZone, 'start' | 'selected' | 'hovered'> & { baseTime: number; detail: string }
 
 type Props = {
@@ -32,16 +32,19 @@ type Props = {
   layers: ChartLayers
   selectedId: string | null
   onSelect: (id: string | null) => void
-  /** Chart kecil (mis. range sideways di kartu regime): tinggi 260px, ~36 candle terakhir. */
-  compact?: boolean
+  /** compact = 260px / ±36 candle (kartu regime), wide = 460px / ±72 candle (diperbesar). */
+  size?: 'full' | 'compact' | 'wide'
+  /** Kotak range sideways (ditampilkan bila layers.range aktif). `start` = ms candle pertama range. */
+  rangeBox?: { low: number; high: number; start: number } | null
 }
 
-function visibleWindow(length: number, width: number, compact = false) {
-  const count = compact ? 36 : width > 0 && width < 560 ? 40 : 90
+const HEIGHT = { full: 'h-[420px] sm:h-[520px]', compact: 'h-[260px]', wide: 'h-[460px]' } as const
+function visibleWindow(length: number, width: number, size: 'full' | 'compact' | 'wide' = 'full') {
+  const count = size === 'compact' ? 36 : size === 'wide' ? 72 : width > 0 && width < 560 ? 40 : 90
   return { from: Math.max(0, length - count), to: length + 3 }
 }
 
-export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSelect, compact = false }: Props) {
+export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSelect, size = 'full', rangeBox = null }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
@@ -84,7 +87,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
       if (!point) return null
       const price = candles.coordinateToPrice(point.y)
       if (price === null) return null
-      const hit = primitive.zones.filter(zone => price >= zone.low && price <= zone.high &&
+      const hit = primitive.zones.filter(zone => zone.kind !== 'range' && price >= zone.low && price <= zone.high &&
         (chart.timeScale().timeToCoordinate(zone.start) ?? 0) <= point.x)
       return hit.sort((a, b) => (a.high - a.low) - (b.high - b.low))[0] ?? null
     }
@@ -141,7 +144,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
         const dropped = previous.bars.findIndex(bar => bar.t === bars[0].t)
         const shift = offset >= 0 ? offset : dropped >= 0 ? -dropped : 0
         chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift })
-      } else chart.timeScale().setVisibleLogicalRange(visibleWindow(bars.length, chart.timeScale().width(), compact))
+      } else chart.timeScale().setVisibleLogicalRange(visibleWindow(bars.length, chart.timeScale().width(), size))
     }
     plotted.current = { tf, bars }
 
@@ -153,7 +156,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
       const session = bars.filter(bar => bar.t >= anchor)
       vwapRef.current?.setData(session.map((bar, i) => ({ time: seconds(bar.t), value: sessionVwap(session.slice(0, i + 1)) ?? bar.c })))
     } else vwapRef.current?.setData([])
-  }, [bars, tf, compact])
+  }, [bars, tf, size])
 
   // ── visibilitas layer ──
   useEffect(() => {
@@ -163,18 +166,34 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
 
   // ── zona → primitive ──
   const hoveredId = hovered?.id ?? null
+  const boxLow = rangeBox?.low, boxHigh = rangeBox?.high, boxStart = rangeBox?.start
   useEffect(() => {
     const primitive = primitiveRef.current
     if (!primitive) return
-    if (!layers.zones || !bars.length) { primitive.setZones([]); return }
-    primitive.setZones(zones.map(zone => {
+    if (!bars.length) { primitive.setZones([]); return }
+    const list: ChartZone[] = layers.zones ? zones.map(zone => {
       const anchor = bars.findLast(bar => bar.t <= zone.baseTime) ?? bars[0]
       return { ...zone, start: seconds(anchor.t), selected: zone.id === selectedId, hovered: zone.id === hoveredId }
-    }))
-  }, [zones, bars, layers.zones, selectedId, hoveredId])
+    }) : []
+    if (layers.range && boxLow !== undefined && boxHigh !== undefined && boxStart !== undefined) {
+      const anchor = bars.findLast(bar => bar.t <= boxStart) ?? bars[0]
+      list.unshift({ id: 'range-box', kind: 'range', low: boxLow, high: boxHigh, start: seconds(anchor.t), label: '', status: 'fresh', selected: false, hovered: false })
+    }
+    primitive.setZones(list)
+  }, [zones, bars, layers.zones, layers.range, selectedId, hoveredId, boxLow, boxHigh, boxStart])
+
+  // ── ukuran berubah (kartu regime diperbesar): tampilkan ulang jendela candle ──
+  const lastSize = useRef(size)
+  useEffect(() => {
+    const chart = chartRef.current
+    if (!chart || lastSize.current === size) return
+    lastSize.current = size
+    if (plotted.current.bars.length) chart.timeScale().setVisibleLogicalRange(visibleWindow(plotted.current.bars.length, chart.timeScale().width(), size))
+  }, [size])
 
   // ── level harian (price line). Kunci string mencegah pembuatan ulang tiap render. ──
-  const levelKey = layers.levels ? JSON.stringify(levels.map(level => [level.title, Number(level.price.toFixed(2)), level.color, !!level.dashed])) : ''
+  const shownLevels = levels.filter(level => level.group === 'range' ? layers.range : layers.levels)
+  const levelKey = shownLevels.length ? JSON.stringify(shownLevels.map(level => [level.title, Number(level.price.toFixed(2)), level.color, !!level.dashed])) : ''
   useEffect(() => {
     const series = candleRef.current
     if (!series || !levelKey) return
@@ -209,13 +228,13 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
     const chart = chartRef.current
     if (!chart || !plotted.current.bars.length) return
     selectRef.current(null)
-    chart.timeScale().setVisibleLogicalRange(visibleWindow(plotted.current.bars.length, chart.timeScale().width(), compact))
+    chart.timeScale().setVisibleLogicalRange(visibleWindow(plotted.current.bars.length, chart.timeScale().width(), size))
     chart.priceScale('right').applyOptions({ autoScale: true })
   }
 
   const hoverZone = hovered ? zones.find(zone => zone.id === hovered.id) : null
   return (
-    <div className={`relative ${compact ? 'h-[260px]' : 'h-[420px] sm:h-[520px]'}`}>
+    <div className={`relative ${HEIGHT[size]}`}>
       <div ref={host} className="absolute inset-0" />
       <button type="button" onClick={focusLatest}
         className="absolute left-2 top-2 z-10 rounded-lg border border-white/10 bg-[#0b100e]/90 px-2.5 py-1.5 text-[11px] font-medium text-white/70 backdrop-blur transition-colors hover:border-white/25 hover:text-white">

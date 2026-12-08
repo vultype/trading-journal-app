@@ -4,10 +4,11 @@ import Link from 'next/link'
 import { ArrowLeft, CandlestickChart, Send } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { createClient } from '@/lib/supabase'
-import { MAP_TFS, type MapTF } from '@/lib/mapping/core'
+import { MAP_TFS, TF_MS, type MapTF } from '@/lib/mapping/core'
 import { mappingCost } from '@/lib/mapping/cost'
 import { buildMappingModel, ZONE_TFS } from '@/lib/mapping/model'
 import { zoneStrength, type MapZone } from '@/lib/mapping/zones'
+import { usd } from '@/lib/mapping/words'
 import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
 import { useMappingFeed } from './use-mapping-feed'
 import { FomoCard, fmt, LevelsCard, Panel, RegimeCard, StatusDot, SummaryCard, TimeframeMatrix, wib, ZoneList } from './sections'
@@ -16,16 +17,17 @@ type ZoneScope = 'relevant' | 'all'
 const statusLabel = { fresh: 'Segar', tested: 'Sudah diuji', broken: 'Rusak' } as const
 
 function zoneDetail(zone: MapZone) {
-  return `${statusLabel[zone.status]}${zone.touches ? ` (${zone.touches}× sentuh)` : ''} · impuls ${zone.departureAtr.toFixed(1)}×ATR · lebar ${zone.widthAtr.toFixed(2)}×ATR · batal bila close ${zone.kind === 'demand' ? 'di bawah' : 'di atas'} ${fmt(zone.distal)}`
+  return `${statusLabel[zone.status]}${zone.touches ? ` (${zone.touches}× sentuh)` : ''} · harga meninggalkan zona ${usd(zone.departureAtr * zone.atr)} · tebal ${usd(zone.high - zone.low)} · batal bila close ${zone.kind === 'demand' ? 'di bawah' : 'di atas'} ${fmt(zone.distal)}`
 }
 
 export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
   const [chartTf, setChartTf] = useState<MapTF>('M15')
-  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true })
+  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true })
   const [scope, setScope] = useState<ZoneScope>('relevant')
   const [showBroken, setShowBroken] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [rangeExpanded, setRangeExpanded] = useState(false)
   const [telegram, setTelegram] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   const feed = useMappingFeed(true)
 
@@ -74,12 +76,14 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
       { price: lv.pdl, title: 'PDL', color: 'rgba(110,231,183,0.7)' },
       { price: lv.pivot, title: 'Pivot', color: 'rgba(255,255,255,0.45)', dashed: true },
     ] : []
-    if (regimeRange && chartTf === 'M15') {
-      out.push({ price: regimeRange.high, title: 'Range atas', color: 'rgba(125,211,252,0.8)', dashed: true })
-      out.push({ price: regimeRange.low, title: 'Range bawah', color: 'rgba(125,211,252,0.8)', dashed: true })
+    if (regimeRange && TF_MS[chartTf] <= TF_MS.H1) {
+      out.push({ price: regimeRange.high, title: 'Range atas', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
+      out.push({ price: regimeRange.low, title: 'Range bawah', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
     }
     return out
   }, [model.levels, regimeRange, chartTf])
+  const rangeBox = useMemo(() => regimeRange && model.regime && TF_MS[chartTf] <= TF_MS.H1
+    ? { low: regimeRange.low, high: regimeRange.high, start: model.regime.closedAt - 12 * TF_MS.M15 } : null, [regimeRange, model.regime, chartTf])
 
   const ranked = model.ranked
   const focusZone = useCallback((id: string | null) => {
@@ -168,9 +172,9 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
                 </div>
               </div>
               <div role="group" aria-label="Layer chart" className="flex flex-wrap gap-1.5">
-                {([['zones', 'Zona'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level & range']] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={layers[key]} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
-                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${layers[key] ? 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
+                {([['zones', 'Zona'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={layers[key]} disabled={key === 'range' && !regimeRange} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
                 ))}
                 {ZONE_TFS.includes(chartTf) && (
                   <button type="button" aria-pressed={showBroken} onClick={() => setShowBroken(value => !value)}
@@ -180,7 +184,7 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
             </div>
             <div className="-mx-4 mt-3 border-t border-white/[0.05] sm:-mx-5">
               {chartBars.length ? (
-                <MappingChart tf={chartTf} bars={chartBars} zones={chartZones} levels={levels} layers={layers} selectedId={selectedId} onSelect={setSelectedId} />
+                <MappingChart tf={chartTf} bars={chartBars} zones={chartZones} levels={levels} layers={layers} selectedId={selectedId} onSelect={setSelectedId} rangeBox={rangeBox} />
               ) : (
                 <div role="status" className="grid h-[420px] place-items-center text-sm text-white/50 sm:h-[520px]">
                   {feed.errors[chartTf] ? `Candle ${chartTf} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTf}…`}
@@ -188,7 +192,7 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
               )}
             </div>
             <p className="mt-2 text-[11px] text-white/40">
-              Garis penuh = zona segar, putus-putus = sudah diuji. Zona ditambatkan ke candle base di timeframe asalnya.
+              Hijau = demand (calon buy), merah = supply (calon sell), biru putus-putus = range sideways. Garis penuh = zona segar, putus-putus = sudah diuji.
               {feed.errors[chartTf] && chartBars.length > 0 ? ' · Menampilkan candle terakhir.' : ''}
             </p>
           </Panel>
@@ -197,10 +201,10 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
 
         <TimeframeMatrix model={model} />
 
-        <div className="grid items-start gap-4 lg:grid-cols-2">
-          <RegimeCard model={model} m15={bars.M15 ?? []} onShowRange={() => {
+        <div className={`grid items-start gap-4 ${rangeExpanded ? '' : 'lg:grid-cols-2'}`}>
+          <RegimeCard model={model} m15={bars.M15 ?? []} expanded={rangeExpanded} onToggleExpand={() => setRangeExpanded(value => !value)} onShowRange={() => {
             setChartTf('M15')
-            setLayers(current => ({ ...current, levels: true }))
+            setLayers(current => ({ ...current, range: true }))
             document.getElementById('mapping-chart')?.scrollIntoView({ block: 'start' })
           }} />
           <FomoCard model={model} />

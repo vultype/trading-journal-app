@@ -9,6 +9,7 @@
 import { atrSeries, emaSeries, swingPoints, type Bar, type Direction, type MapTF } from './core'
 import { regimeSeries, type RegimeState } from './regime'
 import { TF_MS } from './core'
+import { signedUsd } from './words'
 
 export type TfRead = {
   tf: MapTF
@@ -55,12 +56,13 @@ export type Bias = {
 }
 
 const word = { bullish: 'naik', bearish: 'turun', neutral: 'datar' } as const
+export const structureWord = { 'HH/HL': 'puncak & lembah makin tinggi', 'LH/LL': 'puncak & lembah makin rendah', Campur: 'struktur campur' } as const
 
 /** Bias dominan dari D1 dan H4 (lihat catatan uji ulang di atas). */
 export function dominantBias(d1: TfRead | null, h4: TfRead | null): Bias {
   const reads = [d1, h4].filter((read): read is TfRead => !!read)
   if (!reads.length) return { direction: 'neutral', strength: 'lemah', basis: [], reasons: ['Data D1/H4 belum tersedia'] }
-  const reasons = reads.map(read => `${read.tf}: EMA20 ${word[read.direction]} (${read.slope >= 0 ? '+' : ''}${read.slope.toFixed(2)}×ATR), struktur ${read.structure}`)
+  const reasons = reads.map(read => `${read.tf}: rata-rata 20 candle ${word[read.direction]} (${signedUsd(read.slope * read.atr)} / 5 candle), ${structureWord[read.structure]}`)
   const dirs = reads.map(read => read.direction)
   if (dirs.length === 2 && dirs[0] !== 'neutral' && dirs[0] === dirs[1]) {
     return { direction: dirs[0], strength: 'kuat', basis: ['D1', 'H4'], reasons }

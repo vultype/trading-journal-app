@@ -133,3 +133,21 @@ test('normalizeDaily: Minggu dilipat ke Senin, Jumat hilang diisi dari H4', () =
   assert.equal(friday.c, 16)
   assert.equal(friday.h, 17)
 })
+
+test('notif sentuh zona: sekali per zona, butuh regime trending searah', async () => {
+  const { advanceTouch, formatTouchAlert } = await import('../src/lib/mapping-alert-flow')
+  const { zoneTouchSignal } = await import('../src/lib/mapping/summary')
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const up = regimeSeries(trend, M15)!
+  const base = { proximal: 180, distal: 178, low: 178, high: 180, baseTime: 0, formedTime: 0, departureAtr: 2, widthAtr: 0.5, atr: 2, touches: 0, lastTouchTime: null, status: 'fresh' as const, brokenTime: null, ageBars: 5 }
+  const zones = rankZones({ M15: [{ ...base, id: 'z1', tf: 'M15', kind: 'demand' }] }, 180.2, 1.4)
+  const signal = zoneTouchSignal(up, zones, 180.2)
+  assert.equal(signal?.direction, 'bullish')
+  const far = rankZones({ M15: [{ ...base, id: 'z1', tf: 'M15', kind: 'demand' }] }, 185, 1.4)
+  assert.equal(zoneTouchSignal(up, far, 185), null, 'jauh dari zona → tidak ada notif')
+  const first = advanceTouch({ version: 2 }, signal, 180.2, 1_000)
+  assert.ok(first.pendingTouch)
+  assert.match(formatTouchAlert(first.pendingTouch!), /zona BUY/)
+  const again = advanceTouch({ version: 2, touched: { [signal!.zone.id]: 1_000 } }, signal, 180.2, 60_000)
+  assert.equal(again.pendingTouch, undefined, 'zona yang sama tidak dikirim ulang')
+})

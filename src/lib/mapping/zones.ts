@@ -17,6 +17,7 @@
 // 1R–2R. Karena itu zona dipakai sebagai PETA AREA REAKSI, bukan sinyal entry.
 // Zona flip (RBS/SBR) tidak dipakai: versi lama menang ±8% (jauh di bawah acak).
 import { atrSeries, TF_MS, type Bar, type MapTF } from './core'
+import { usd } from './words'
 
 export type ZoneKind = 'demand' | 'supply'
 export type ZoneStatus = 'fresh' | 'tested' | 'broken'
@@ -109,6 +110,23 @@ export function zoneStrength(zone: MapZone) {
   const raw = 0.35 * impulse + 0.3 * fresh + 0.15 * tight + 0.2 * age
   return Math.round(Math.min(100, raw * 100 * TF_WEIGHT[zone.tf]))
 }
+
+/** Alasan kekuatan zona dalam bahasa sederhana (untuk tooltip / daftar zona). */
+export function strengthWhy(zone: MapZone): string[] {
+  const out: string[] = []
+  out.push(zone.touches === 0 ? 'Belum pernah disentuh lagi (segar)' : zone.touches === 1 ? 'Sudah disentuh 1× — masih layak' : `Sudah disentuh ${zone.touches}× — makin lemah`)
+  out.push(zone.departureAtr >= 2 ? `Harga meninggalkan zona dengan kuat (${usd(zone.departureAtr * zone.atr)})` : `Harga meninggalkan zona biasa saja (${usd(zone.departureAtr * zone.atr)})`)
+  out.push(zone.widthAtr <= 0.4 ? `Zona tipis ${usd(zone.high - zone.low)} — stop bisa ketat` : `Zona tebal ${usd(zone.high - zone.low)} — stop lebih lebar`)
+  const hours = zone.ageBars * (zone.tf === 'M30' ? 0.5 : zone.tf === 'M15' ? 0.25 : zone.tf === 'H1' ? 1 : 4)
+  out.push(hours < 6 ? 'Masih baru' : hours < 24 ? 'Umur kurang dari sehari' : 'Sudah tua (lebih dari sehari)')
+  return out
+}
+
+export const STRENGTH_MEANING = {
+  Kuat: 'Layak diprioritaskan: segar, ditinggalkan dengan cepat, dan masih baru.',
+  Sedang: 'Boleh dipantau, tapi tunggu konfirmasi M1/M5 yang jelas.',
+  Lemah: 'Sudah sering disentuh atau tua — mudah tembus, jangan diandalkan.',
+} as const
 
 export type RankedZone = MapZone & {
   strength: number

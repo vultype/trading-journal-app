@@ -4,7 +4,8 @@
 import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from './core'
 import { fomoRisk, type FomoResult } from './fomo'
 import { regimeSeries, regimeVerdict, type RegimeResult, type RegimeVerdict } from './regime'
-import { marketSummary, type MarketSummary } from './summary'
+import { marketSummary, zoneTouchSignal, type MarketSummary } from './summary'
+import { clamp } from './core'
 import { alignment, dominantBias, readTimeframe, type Bias, type TfRead } from './trend'
 import { detectZones, rankZones, zoneReaction, type MapZone, type RankedZone, type ZoneReaction } from './zones'
 
@@ -37,6 +38,10 @@ export type MappingModel = {
   nextNews: ModelEvent | null
   reaction: ZoneReaction
   summary: MarketSummary
+  /** Arah gabungan −100..+100: regime M15 (60%) + keselarasan timeframe (40%). */
+  meter: number
+  /** Kesimpulan searah + harga di zona searah (pemicu notifikasi Telegram). */
+  touch: ReturnType<typeof zoneTouchSignal>
 }
 
 export function dailyLevels(d1: Bar[], now: number): DailyLevels | null {
@@ -106,5 +111,12 @@ export function buildMappingModel(
     bias, regime, conflicts: align.conflicts, fomo, zones: ranked, price: price ?? 0,
   })
 
-  return { price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
+  const verdictPart = !regime ? 0
+    : regime.state === 'bullish' || regime.state === 'bearish'
+      ? (regime.state === 'bullish' ? 1 : -1) * (regime.strength / 100) * (verdict?.tone === 'warning' ? 0.5 : 1)
+      : regime.state === 'transition' ? Math.sign(regime.metrics.slope) * 0.25 : 0
+  const meter = Math.round(clamp(verdictPart * 60 + align.score * 0.4, -100, 100))
+  const touch = price ? zoneTouchSignal(regime, ranked, price, bias.direction) : null
+
+  return { meter, touch, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }
