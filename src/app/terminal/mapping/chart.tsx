@@ -1,221 +1,235 @@
 'use client'
 
-import { useEffect, useMemo, useRef } from 'react'
-import { ColorType, createChart, LineStyle, type AutoscaleInfoProvider, type CandlestickData, type TickMarkType, type Time, type UTCTimestamp } from 'lightweight-charts'
-import { emaArr } from '@/lib/terminal-signal'
-import { mappingChannel } from '@/lib/mapping-channel'
-import type { SidewaysRange } from '@/lib/mapping-sideways'
-import { type Candle, type RankedZone } from './zones'
+// Chart zona XAU/USD.
+// Anti-lag / anti-"reload":
+//   • Chart dibuat SEKALI per mount (tidak di-key per timeframe).
+//   • Ganti timeframe → setData sekali + fokus ke candle terbaru.
+//   • Polling dengan TF sama → hanya candle yang berubah di-update (series.update),
+//     posisi zoom/scroll pengguna dipertahankan.
+//   • Zona digambar oleh primitive di dalam render chart (lihat zone-primitive.ts).
+import { useEffect, useRef, useState } from 'react'
+import {
+  ColorType, createChart, CrosshairMode, LineStyle,
+  type IChartApi, type IPriceLine, type ISeriesApi, type MouseEventParams, type TickMarkType, type Time, type UTCTimestamp,
+} from 'lightweight-charts'
+import { emaSeries, sessionVwap, TF_MS, type Bar, type MapTF } from '@/lib/mapping/core'
+import { ZonePrimitive, type ChartZone } from './zone-primitive'
 
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
 const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
 const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-function latestWindow(length: number, width: number) {
-  const count = width > 0 && width < 520 ? 24 : 34
-  return { from: Math.max(0, length - count), to: length + 2 }
+export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean }
+export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean }
+export type ZoneInput = Omit<ChartZone, 'start' | 'selected' | 'hovered'> & { baseTime: number; detail: string }
+
+type Props = {
+  tf: MapTF
+  bars: Bar[]
+  zones: ZoneInput[]
+  levels: ChartLevel[]
+  layers: ChartLayers
+  selectedId: string | null
+  onSelect: (id: string | null) => void
+  /** Chart kecil (mis. range sideways di kartu regime): tinggi 260px, ~36 candle terakhir. */
+  compact?: boolean
 }
 
-export function MappingChart({ timeframe, overlays, target, candles, zones, selectedKey, range, compact = false }: { timeframe: string; overlays?: { showEma: boolean; showChannel: boolean; setShowEma: (enabled: boolean) => void; setShowChannel: (enabled: boolean) => void; direction?: string; now: number }; target: number | null; range: SidewaysRange | null; candles: Candle[]; zones: RankedZone[]; selectedKey?: string; compact?: boolean }) {
-  const host = useRef<HTMLDivElement>(null)
-  const overlay = useRef<HTMLCanvasElement>(null)
-  const chartRef = useRef<ReturnType<typeof createChart> | null>(null)
-  const seriesRef = useRef<ReturnType<ReturnType<typeof createChart>['addCandlestickSeries']> | null>(null)
-  const plotted = useRef<CandlestickData[]>([])
-  const rangeRef = useRef<SidewaysRange | null>(null)
-  const focusOverlays = useRef(true)
-  const selection = useRef<RankedZone | undefined>(undefined)
-  const zoneRef = useRef<{ time: UTCTimestamp; label: string; high: number; low: number; rbs: boolean; supply: boolean; selected: boolean; priority: boolean }[]>([])
+function visibleWindow(length: number, width: number, compact = false) {
+  const count = compact ? 36 : width > 0 && width < 560 ? 40 : 90
+  return { from: Math.max(0, length - count), to: length + 3 }
+}
 
+export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSelect, compact = false }: Props) {
+  const host = useRef<HTMLDivElement>(null)
+  const chartRef = useRef<IChartApi | null>(null)
+  const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
+  const emaRef = useRef<ISeriesApi<'Line'> | null>(null)
+  const vwapRef = useRef<ISeriesApi<'Line'> | null>(null)
+  const primitiveRef = useRef<ZonePrimitive | null>(null)
+  const plotted = useRef<{ tf: MapTF | null; bars: Bar[] }>({ tf: null, bars: [] })
+  const selectRef = useRef(onSelect)
+  const [hovered, setHovered] = useState<{ id: string; x: number; y: number; width: number } | null>(null)
+
+  useEffect(() => { selectRef.current = onSelect }, [onSelect])
+
+  // ── buat chart sekali ──
   useEffect(() => {
     const el = host.current
-    const canvas = overlay.current
-    const ctx = canvas?.getContext('2d')
-    if (!el || !canvas || !ctx) return
+    if (!el) return
     const chart = createChart(el, {
       autoSize: true,
-      layout: { background: { type: ColorType.Solid, color: '#0b1110' }, textColor: '#a5b5b1' },
-      grid: { vertLines: { color: '#192522' }, horzLines: { color: '#192522' } },
-      timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 4,
-        tickMarkFormatter: (time: Time, type: TickMarkType) => typeof time === 'number' ? (type <= 2 ? date : clock).format(time * 1000) : String(time) },
+      layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: 'rgba(255,255,255,0.55)', fontSize: 11 },
+      grid: { vertLines: { color: 'rgba(255,255,255,0.04)' }, horzLines: { color: 'rgba(255,255,255,0.04)' } },
+      crosshair: { mode: CrosshairMode.Normal },
+      rightPriceScale: { borderColor: 'rgba(255,255,255,0.08)' },
+      timeScale: {
+        borderColor: 'rgba(255,255,255,0.08)', timeVisible: true, secondsVisible: false, rightOffset: 3,
+        tickMarkFormatter: (time: Time, type: TickMarkType) => typeof time === 'number' ? (type <= 2 ? date : clock).format(time * 1000) : String(time),
+      },
       localization: { timeFormatter: (time: Time) => typeof time === 'number' ? dateTime.format(time * 1000) + ' WIB' : String(time) },
     })
-    const series = chart.addCandlestickSeries({
+    const candles = chart.addCandlestickSeries({
       upColor: '#34d399', wickUpColor: '#34d399', downColor: '#f87171', wickDownColor: '#f87171',
-      autoscaleInfoProvider: ((original) => {
-        const info = original()
-        if (!info || !focusOverlays.current) return info
-        const zone = selection.current
-        const bounds = rangeRef.current
-        return { ...info, priceRange: {
-          minValue: Math.min(info.priceRange.minValue, zone?.low ?? Infinity, bounds?.low ?? Infinity),
-          maxValue: Math.max(info.priceRange.maxValue, zone?.high ?? -Infinity, bounds?.high ?? -Infinity),
-        } }
-      }) satisfies AutoscaleInfoProvider,
-      borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: .01 },
+      borderVisible: false, priceFormat: { type: 'price', precision: 2, minMove: 0.01 },
     })
-    chartRef.current = chart
-    seriesRef.current = series
-    let frame = 0
-    let lastGeometry = ''
-    const draw = () => {
-      const width = chart.timeScale().width()
-      const height = el.clientHeight - chart.timeScale().height()
-      const ratio = window.devicePixelRatio || 1
-      const rects = zoneRef.current.flatMap(zone => {
-        const x = chart.timeScale().timeToCoordinate(zone.time)
-        const top = series.priceToCoordinate(zone.high)
-        const bottom = series.priceToCoordinate(zone.low)
-        return x === null || top === null || bottom === null ? [] : [{ x, top, bottom, label: zone.label, rbs: zone.rbs, supply: zone.supply, selected: zone.selected, priority: zone.priority }]
-      })
-      const geometry = JSON.stringify([width, height, ratio, rects])
-      if (lastGeometry !== geometry && width > 0 && height > 0) {
-        lastGeometry = geometry
-        canvas.width = Math.ceil(width * ratio)
-        canvas.height = Math.ceil(height * ratio)
-        canvas.style.width = width + 'px'
-        canvas.style.height = height + 'px'
-        ctx.scale(ratio, ratio)
-        for (const { x, top, bottom, supply, rbs, selected, priority } of rects) {
-          if (x >= width || top >= height || bottom <= 0) continue
-          const left = Math.max(0, x)
-          ctx.fillStyle = rbs ? '#38bdf844' : supply ? (selected ? '#f8717170' : '#f8717145') : (selected ? '#34d39970' : '#34d39945')
-          ctx.lineWidth = selected || priority ? 2 : 1
-          ctx.strokeStyle = rbs ? '#38bdf8' : supply ? '#f87171a0' : '#34d399a0'
-          ctx.fillRect(left, top, width - left, bottom - top)
-          ctx.strokeRect(left, top, width - left, bottom - top)
-        }
-        const labels = rects.filter(r => r.x < width && r.top < height && r.bottom > 0)
-          .sort((a,b) => a.top - b.top)
-        ctx.font = '600 11px system-ui'
-        let previousY = -22
-        labels.forEach((r, index) => {
-          const y = Math.max(previousY + 21, Math.min(height - 20 - (labels.length - 1 - index) * 21, Math.max(1, (r.top + r.bottom) / 2 - 9)))
-          const x = Math.max(1, width - ctx.measureText(r.label).width - 18)
-          ctx.fillStyle = '#0b1717'
-          ctx.fillRect(x, y, width - x, 18)
-          ctx.fillStyle = r.rbs ? '#7dd3fc' : r.supply ? '#fda4af' : '#6ee7b7'
-          ctx.fillText(r.label, x + 6, y + 13)
-          previousY = y
-        })
-      }
-      frame = requestAnimationFrame(draw)
+    const ema = chart.addLineSeries({ color: 'rgba(147, 197, 253, 0.9)', lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
+    const vwap = chart.addLineSeries({ color: 'rgba(251, 191, 36, 0.85)', lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
+    const primitive = new ZonePrimitive()
+    candles.attachPrimitive(primitive)
+
+    const zoneAt = (param: MouseEventParams<Time>) => {
+      const point = param.point
+      if (!point) return null
+      const price = candles.coordinateToPrice(point.y)
+      if (price === null) return null
+      const hit = primitive.zones.filter(zone => price >= zone.low && price <= zone.high &&
+        (chart.timeScale().timeToCoordinate(zone.start) ?? 0) <= point.x)
+      return hit.sort((a, b) => (a.high - a.low) - (b.high - b.low))[0] ?? null
     }
-    frame = requestAnimationFrame(draw)
+    chart.subscribeClick(param => {
+      const zone = zoneAt(param)
+      selectRef.current(zone ? zone.id : null)
+    })
+    let lastHover: string | null = null
+    chart.subscribeCrosshairMove(param => {
+      const zone = zoneAt(param)
+      const id = zone?.id ?? null
+      if (id === null && lastHover === null) return
+      lastHover = id
+      setHovered(zone && param.point ? { id: zone.id, x: param.point.x, y: param.point.y, width: el.clientWidth } : null)
+    })
+
+    chartRef.current = chart
+    candleRef.current = candles
+    emaRef.current = ema
+    vwapRef.current = vwap
+    primitiveRef.current = primitive
     return () => {
-      cancelAnimationFrame(frame)
       chart.remove()
       chartRef.current = null
-      seriesRef.current = null
-      plotted.current = []
+      candleRef.current = null
+      emaRef.current = null
+      vwapRef.current = null
+      primitiveRef.current = null
+      plotted.current = { tf: null, bars: [] }
     }
   }, [])
 
+  // ── data candle: setData saat TF berganti, update inkremental saat polling ──
   useEffect(() => {
-    if (selectedKey) focusOverlays.current = true
-  }, [selectedKey])
-
-  useEffect(() => {
-    const series = seriesRef.current
-    if (!series) return
-    selection.current = zones.find(zone => zone.key === selectedKey)
-    zoneRef.current = zones.flatMap(zone => {
-      const start = candles.findLast(bar => bar.t <= zone.time) ?? candles[0]
-      return start ? [{ label: zone.label, time: seconds(start.t), high: zone.high, low: zone.low, rbs: zone.flip === 'RBS', supply: zone.kind === 'supply', priority: zone.priority, selected: zone.key === selectedKey }] : []
-    })
-    const rows = candles.map(bar => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c }))
+    const chart = chartRef.current, series = candleRef.current
+    if (!chart || !series || !bars.length) return
+    const toRow = (bar: Bar) => ({ time: seconds(bar.t), open: bar.o, high: bar.h, low: bar.l, close: bar.c })
     const previous = plotted.current
-    const scale = chartRef.current?.timeScale()
-    const range = scale?.getVisibleLogicalRange()
-    const atLatest = !range || range.to >= previous.length - 2
-    series.setData(rows)
-    if (!previous.length && scale && rows.length) scale.setVisibleLogicalRange(latestWindow(rows.length, scale.width()))
-    else if (range && previous.length) {
-      const dropped = rows.findIndex(row => row.time === previous[0].time) === -1
-        ? Math.max(0, previous.findIndex(row => row.time === rows[0]?.time)) : 0
-      const shift = atLatest ? rows.length - previous.length : -dropped
-      scale?.setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift })
+    const lastPrev = previous.bars.at(-1)
+    const firstNew = lastPrev ? bars.findIndex(bar => bar.t >= lastPrev.t) : -1
+    // Inkremental bila TF sama dan hanya ekor (≤ 3 candle) yang berubah/bertambah.
+    const before = bars[firstNew - 1], oldBefore = previous.bars[previous.bars.length - 2]
+    const sameHistory = previous.tf === tf && !!lastPrev && firstNew > 0 && bars.length - firstNew <= 3 &&
+      !!before && !!oldBefore && before.t === oldBefore.t && before.c === oldBefore.c
+    if (sameHistory) {
+      for (const bar of bars.slice(firstNew)) series.update(toRow(bar))
+    } else {
+      const range = previous.tf === tf ? chart.timeScale().getVisibleLogicalRange() : null
+      series.setData(bars.map(toRow))
+      if (range && previous.bars.length) {
+        // Pertahankan posisi pengguna: geser range sebanyak candle yang bertambah/terpotong di awal.
+        const firstOld = previous.bars[0].t
+        const offset = bars.findIndex(bar => bar.t === firstOld)
+        const dropped = previous.bars.findIndex(bar => bar.t === bars[0].t)
+        const shift = offset >= 0 ? offset : dropped >= 0 ? -dropped : 0
+        chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift })
+      } else chart.timeScale().setVisibleLogicalRange(visibleWindow(bars.length, chart.timeScale().width(), compact))
     }
-    plotted.current = rows
-  }, [candles, zones, selectedKey])
+    plotted.current = { tf, bars }
 
-  useEffect(() => {
-    const series = seriesRef.current
-    if (!series || target === null) return
-    const line = series.createPriceLine({ price: target, color: '#fbbf24', lineWidth: 2, lineStyle: 2, title: 'TP' })
-    return () => { if (seriesRef.current === series) series.removePriceLine(line) }
-  }, [target])
+    // EMA20 & VWAP sesi (bobot tickVolume) dari candle yang sama.
+    const ema = emaSeries(bars.map(bar => bar.c), 20)
+    emaRef.current?.setData(bars.slice(19).map((bar, i) => ({ time: seconds(bar.t), value: ema[i + 19] })))
+    if (TF_MS[tf] <= TF_MS.H1) {
+      const anchor = Math.floor(bars[bars.length - 1].t / TF_MS.D1) * TF_MS.D1
+      const session = bars.filter(bar => bar.t >= anchor)
+      vwapRef.current?.setData(session.map((bar, i) => ({ time: seconds(bar.t), value: sessionVwap(session.slice(0, i + 1)) ?? bar.c })))
+    } else vwapRef.current?.setData([])
+  }, [bars, tf, compact])
 
-  const rangeLow = range?.low
-  const rangeHigh = range?.high
+  // ── visibilitas layer ──
   useEffect(() => {
-    const series = seriesRef.current
-    if (!series || rangeLow === undefined || rangeHigh === undefined) return
-    focusOverlays.current = true
-    rangeRef.current = { low: rangeLow, high: rangeHigh }
-    const options = { color: '#7dd3fc', lineWidth: 1 as const, lineStyle: LineStyle.Dashed }
-    const low = series.createPriceLine({ ...options, price: rangeLow, title: 'Bawah M15' })
-    const high = series.createPriceLine({ ...options, price: rangeHigh, title: 'Atas M15' })
-    chartRef.current?.priceScale('right').applyOptions({ autoScale: true })
-    return () => {
-      rangeRef.current = null
-      if (seriesRef.current !== series) return
-      series.removePriceLine(low)
-      series.removePriceLine(high)
+    emaRef.current?.applyOptions({ visible: layers.ema })
+    vwapRef.current?.applyOptions({ visible: layers.vwap })
+  }, [layers.ema, layers.vwap])
+
+  // ── zona → primitive ──
+  const hoveredId = hovered?.id ?? null
+  useEffect(() => {
+    const primitive = primitiveRef.current
+    if (!primitive) return
+    if (!layers.zones || !bars.length) { primitive.setZones([]); return }
+    primitive.setZones(zones.map(zone => {
+      const anchor = bars.findLast(bar => bar.t <= zone.baseTime) ?? bars[0]
+      return { ...zone, start: seconds(anchor.t), selected: zone.id === selectedId, hovered: zone.id === hoveredId }
+    }))
+  }, [zones, bars, layers.zones, selectedId, hoveredId])
+
+  // ── level harian (price line). Kunci string mencegah pembuatan ulang tiap render. ──
+  const levelKey = layers.levels ? JSON.stringify(levels.map(level => [level.title, Number(level.price.toFixed(2)), level.color, !!level.dashed])) : ''
+  useEffect(() => {
+    const series = candleRef.current
+    if (!series || !levelKey) return
+    const parsed = JSON.parse(levelKey) as [string, number, string, boolean][]
+    const lines: IPriceLine[] = parsed.map(([title, price, color, dashed]) => series.createPriceLine({
+      price, color, lineWidth: 1, lineStyle: dashed ? LineStyle.Dashed : LineStyle.Dotted, axisLabelVisible: true, title,
+    }))
+    return () => { if (candleRef.current === series) lines.forEach(line => series.removePriceLine(line)) }
+  }, [levelKey])
+
+  // ── zona terpilih: pastikan masuk skala harga ──
+  const selected = zones.find(zone => zone.id === selectedId)
+  const selectedLow = selected?.low, selectedHigh = selected?.high
+  useEffect(() => {
+    const series = candleRef.current
+    if (!series) return
+    if (selectedLow === undefined || selectedHigh === undefined) {
+      series.applyOptions({ autoscaleInfoProvider: undefined })
+      return
     }
-  }, [rangeLow, rangeHigh])
-
-  const ema = useMemo(() => emaArr(candles.map(bar => bar.c), 20).slice(19)
-    .map((value,i) => ({ time: seconds(candles[i+19].t), value })), [candles])
-  const duration = ({M1:1,M5:5,M15:15,M30:30,H1:60,H4:240,D1:1440}[timeframe] ?? 0)*60_000
-  const cutoff = duration ? Math.floor((overlays?.now ?? 0)/duration)*duration : 0
-  const channel = useMemo(() => overlays?.showChannel
-    ? mappingChannel(candles.filter(bar => bar.t + duration <= cutoff), overlays.direction) : null,
-    [candles, duration, cutoff, overlays?.showChannel, overlays?.direction])
-  const emaVisible = overlays?.showEma
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart || !emaVisible || !ema.length) return
-    const line = chart.addLineSeries({ color: '#93c5fd', lineWidth: 2, priceLineVisible: false, lastValueVisible: false })
-    line.setData(ema)
-    return () => { if (chartRef.current === chart) chart.removeSeries(line) }
-  }, [ema, emaVisible])
-  useEffect(() => {
-    const chart = chartRef.current
-    if (!chart || !channel) return
-    const lines = channel.map(points => {
-      const line = chart.addLineSeries({ color: '#c4b5fd', lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false })
-      line.setData(points.map(p => ({time: seconds(p.t), value: p.value})))
-      return line
+    series.applyOptions({
+      autoscaleInfoProvider: (original: () => { priceRange: { minValue: number; maxValue: number } } | null) => {
+        const info = original()
+        if (!info) return info
+        return { ...info, priceRange: { minValue: Math.min(info.priceRange.minValue, selectedLow), maxValue: Math.max(info.priceRange.maxValue, selectedHigh) } }
+      },
     })
-    return () => { if (chartRef.current === chart) lines.forEach(line => chart.removeSeries(line)) }
-  }, [channel])
+    chartRef.current?.priceScale('right').applyOptions({ autoScale: true })
+  }, [selectedLow, selectedHigh])
 
   function focusLatest() {
     const chart = chartRef.current
-    if (!chart || !plotted.current.length) return
-    focusOverlays.current = compact
-    const scale = chart.timeScale()
-    scale.setVisibleLogicalRange(latestWindow(plotted.current.length, scale.width()))
+    if (!chart || !plotted.current.bars.length) return
+    selectRef.current(null)
+    chart.timeScale().setVisibleLogicalRange(visibleWindow(plotted.current.bars.length, chart.timeScale().width(), compact))
     chart.priceScale('right').applyOptions({ autoScale: true })
   }
 
+  const hoverZone = hovered ? zones.find(zone => zone.id === hovered.id) : null
   return (
-    <div className="overflow-hidden rounded-xl border border-white/10 bg-[#0b1110]">
-      <div className="flex items-center justify-between px-3 py-2 text-xs text-white/65">
-        <span>XAU/USD · {timeframe} · WIB</span>
-        <button type="button" className="rounded px-2 py-1 hover:bg-white/10" onClick={focusLatest}>Fokus candle terbaru</button>
-      </div>
-      {overlays && <div className="flex flex-wrap items-center gap-4 px-3 pb-2 text-xs">
-        <label className="flex items-center gap-2 text-blue-200"><input type="checkbox" checked={overlays.showEma} onChange={e => overlays.setShowEma(e.target.checked)} /> EMA 20 {overlays.showEma && (ema.at(-1)?.value.toFixed(2) ?? '· Menunggu 20 candle')}</label>
-        <label className="flex items-center gap-2 text-violet-200"><input type="checkbox" checked={overlays.showChannel} onChange={e => overlays.setShowChannel(e.target.checked)} /> Channel sesuai tren M15</label>
-        {overlays.showChannel && !channel && <span>Menunggu tren M15 dan dua swing searah pada chart.</span>}
-      </div>}
-      <div className={compact ? "relative h-56" : "relative h-[430px] sm:h-[520px]"}>
-        <div ref={host} className="absolute inset-0" />
-        <canvas ref={overlay} className="pointer-events-none absolute left-0 top-0 z-10" aria-hidden="true" />
-      </div>
+    <div className={`relative ${compact ? 'h-[260px]' : 'h-[420px] sm:h-[520px]'}`}>
+      <div ref={host} className="absolute inset-0" />
+      <button type="button" onClick={focusLatest}
+        className="absolute left-2 top-2 z-10 rounded-lg border border-white/10 bg-[#0b100e]/90 px-2.5 py-1.5 text-[11px] font-medium text-white/70 backdrop-blur transition-colors hover:border-white/25 hover:text-white">
+        Ke candle terbaru
+      </button>
+      {hoverZone && hovered && (
+        <div role="tooltip" className="pointer-events-none absolute z-20 w-60 rounded-xl border border-white/10 bg-[#0b100e]/95 p-3 text-xs shadow-2xl backdrop-blur"
+          style={{ left: Math.max(8, Math.min(hovered.x + 14, hovered.width - 250)), top: Math.max(8, hovered.y - 80) }}>
+          <p className={`font-semibold ${hoverZone.kind === 'demand' ? 'text-emerald-300' : 'text-red-300'}`}>{hoverZone.label}</p>
+          <p className="mt-1 tabular-nums text-white">{hoverZone.low.toFixed(2)} – {hoverZone.high.toFixed(2)}</p>
+          <p className="mt-1 leading-relaxed text-white/60">{hoverZone.detail}</p>
+          <p className="mt-1.5 text-[10px] text-white/40">Klik untuk memilih zona</p>
+        </div>
+      )}
     </div>
   )
 }

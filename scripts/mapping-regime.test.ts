@@ -1,17 +1,16 @@
-// Run with npx tsx --test scripts/mapping-regime.test.ts
+// Jalankan: node --no-warnings --import ./scripts/lib/register-ts.mjs --test scripts/mapping-regime.test.ts
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { computeTF, emaArr, type Candle } from '../src/lib/terminal-signal'
 import { m15MarketRegime, scalpMarketContext } from '../src/lib/scalp-market-context'
 import { advanceRegime, formatMappingAlert, type MappingAlertState } from '../src/lib/mapping-alert-flow'
-import { mappingChannel } from '../src/lib/mapping-channel'
 
 const duration = 900_000
 function bar(t: number, c: number, width = 1): Candle {
   return { t, c, o:c, h:c+width, l:c-width, v:1 }
 }
 const advance = (state: MappingAlertState | undefined, status: 'transition'|'sideways'|'bullish'|'bearish', index: number) =>
-  advanceRegime(state, { status, closedAt: index * duration }, [], 100)
+  advanceRegime(state, { status, closedAt: index * duration }, [])
 
 for (const from of ['sideways','transition'] as const) for (const to of ['bullish','bearish'] as const) {
   test(from + ' → ' + to, () => {
@@ -21,6 +20,7 @@ for (const from of ['sideways','transition'] as const) for (const to of ['bullis
     assert.equal(result.pending?.from, from)
     assert.equal(result.pending?.to, to)
     assert.match(formatMappingAlert(result.pending!), /Zona pantau searah belum tersedia/)
+    assert.match(formatMappingAlert({ ...result.pending!, bias: to === 'bullish' ? 'bearish' : 'bullish' }), /BERLAWANAN/)
     assert.deepEqual(advance(result,to,2),result) // retry the same payload
     assert.equal(advance({...result,pending:undefined},to,2).pending, undefined)
     assert.equal(advance(first,to,3).pending, undefined) // missed candle
@@ -69,12 +69,10 @@ for (const sign of [1,-1]) test('protected swing invalidation ' + sign, () => {
   assert.equal(broken.boundary,prior.boundary)
   assert.equal(broken.brokenAt,end+600_000)
   assert.equal(broken.brokenDirection,prior.direction)
-  assert.equal(mappingChannel(bars,sign===1?'bullish':'bearish')?.length,2)
 })
 test('neutral structure and EMA reference', () => {
   const flat = computeTF(range,duration,end)
   assert.equal(scalpMarketContext({M5:flat,M15:flat,H1:flat}).bias.direction,'NETRAL')
-  assert.equal(mappingChannel(range,'transition'),null)
   assert.ok(Math.abs(emaArr([...Array(19).fill(100),121],20).at(-1)! - 102) < 1e-9)
 })
 

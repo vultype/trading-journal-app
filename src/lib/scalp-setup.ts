@@ -1,4 +1,4 @@
-import { mapZones, type Candle } from '@/app/terminal/mapping/zones'
+import { mapZones, type Candle } from '@/lib/zones-legacy'
 
 const minute = 60_000
 export function scalpSetup(input: {

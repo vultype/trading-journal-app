@@ -1,8 +1,10 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
-import { rankedZones, type Candle, type ZoneTF } from '@/app/terminal/mapping/zones'
 import { advanceRegime, formatMappingAlert } from '@/lib/mapping-alert-flow'
-import { m15MarketRegime } from '@/lib/scalp-market-context'
+import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from '@/lib/mapping/core'
+import { regimeSeries } from '@/lib/mapping/regime'
+import { dominantBias, readTimeframe } from '@/lib/mapping/trend'
+import { detectZones, rankZones } from '@/lib/mapping/zones'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, regimeOf, efficiencyRatio, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
@@ -18,6 +20,7 @@ async function fetchCross(): Promise<Record<'spy' | 'qqq' | 'vixy' | 'btc' | 'uu
   return { spy: data.SPY ?? null, qqq: data.QQQ ?? null, vixy: data.VIXY ?? null, btc: data['BTC/USD'] ?? null, uup: data.UUP ?? null }
 }
 
+type Candle = Bar
 const toCandles = (bars: Candle[]) => bars.map(bar => ({ ...bar, v: 1 }))
 
 function computeFrames(m5: Candle[], m15: Candle[], h1: Candle[], now: number): Record<TF, TFData> {
@@ -30,20 +33,23 @@ function computeFrames(m5: Candle[], m15: Candle[], h1: Candle[], now: number): 
 
 async function notifyMapping(
   chatId: string,
-  sources: Record<ZoneTF, Promise<Candle[]>>,
+  sources: Partial<Record<MapTF, Promise<Candle[]>>>,
   quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>,
 ) {
-  const [m5, m15, m30, h1, quote] = await Promise.all([
-    sources.M5.catch(() => []), sources.M15.catch(() => []), sources.M30.catch(() => []), sources.H1.catch(() => []), quoteSource,
-  ])
+  const frames = ['M15', 'M30', 'H1', 'H4', 'D1'] as const
+  const [quote, ...loaded] = await Promise.all([quoteSource, ...frames.map(tf => sources[tf]?.catch((): Candle[] => []) ?? Promise.resolve<Candle[]>([]))])
   const now = Date.now()
   if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
-  const frame = computeTF(toCandles(m15), 900_000, now)
-  const current = m15MarketRegime(frame, now)
-  const price = frame.candles.at(-1)?.c ?? 0
-  const zones = current ? rankedZones({ M5: m5, M15: m15, M30: m30, H1: h1 }, price, current.closedAt) : []
+  const closed = Object.fromEntries(frames.map((tf, i) => [tf, closedBars(loaded[i], tf, now)])) as Record<(typeof frames)[number], Candle[]>
+  // Engine yang sama dengan halaman Mapping (src/lib/mapping).
+  const regime = barsFresh(closed.M15, 'M15', now) ? regimeSeries(closed.M15, TF_MS.M15) : null
+  const current = regime ? { status: regime.state, closedAt: regime.closedAt } : null
+  const price = quote?.price ?? closed.M15.at(-1)?.c ?? 0
+  const refAtr = atrSeries(closed.M15).at(-1) ?? 0
+  const zones = current ? rankZones({ M15: detectZones(closed.M15, 'M15'), M30: detectZones(closed.M30, 'M30'), H1: detectZones(closed.H1, 'H1'), H4: detectZones(closed.H4, 'H4') }, price, refAtr) : []
+  const bias = dominantBias(readTimeframe(closed.D1, 'D1'), readTimeframe(closed.H4, 'H4')).direction
   const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
-    const state = advanceRegime(previous, current, zones, price)
+    const state = advanceRegime(previous, current, zones, bias)
     if (!current || state.pending?.at !== current.closedAt || !state.pending)
       return { state, result: { status: current ? 'checked' : 'stale', count: 0 } }
     const sent = await sendTelegram(formatMappingAlert(state.pending), chatId)
@@ -66,7 +72,7 @@ export async function GET(req: Request) {
   try {
     const feeds = { M5: fetchCandles('M5'), M15: fetchCandles('M15'), H1: fetchCandles('H1') }
     const quoteFeed = fetchQuote().catch(() => null)
-    const mappingCheck = notifyMapping(mappingChat, { ...feeds, M30: fetchCandles('M30') }, quoteFeed)
+    const mappingCheck = notifyMapping(mappingChat, { M15: feeds.M15, M30: fetchCandles('M30'), H1: feeds.H1, H4: fetchCandles('H4'), D1: fetchCandles('D1') }, quoteFeed)
       .catch((error: unknown) => ({ status: 'error', count: 0, error: error instanceof Error ? error.message : 'Mapping gagal diperiksa' }))
     const marketData = Promise.all([
       feeds.M5, feeds.M15, feeds.H1, quoteFeed,

@@ -1,0 +1,226 @@
+'use client'
+
+import Link from 'next/link'
+import { ArrowLeft, CandlestickChart, Send } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { createClient } from '@/lib/supabase'
+import { MAP_TFS, type MapTF } from '@/lib/mapping/core'
+import { mappingCost } from '@/lib/mapping/cost'
+import { buildMappingModel, ZONE_TFS } from '@/lib/mapping/model'
+import { zoneStrength, type MapZone } from '@/lib/mapping/zones'
+import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
+import { useMappingFeed } from './use-mapping-feed'
+import { FomoCard, fmt, LevelsCard, Panel, RegimeCard, StatusDot, SummaryCard, TimeframeMatrix, wib, ZoneList } from './sections'
+
+type ZoneScope = 'relevant' | 'all'
+const statusLabel = { fresh: 'Segar', tested: 'Sudah diuji', broken: 'Rusak' } as const
+
+function zoneDetail(zone: MapZone) {
+  return `${statusLabel[zone.status]}${zone.touches ? ` (${zone.touches}× sentuh)` : ''} · impuls ${zone.departureAtr.toFixed(1)}×ATR · lebar ${zone.widthAtr.toFixed(2)}×ATR · batal bila close ${zone.kind === 'demand' ? 'di bawah' : 'di atas'} ${fmt(zone.distal)}`
+}
+
+export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
+  const [chartTf, setChartTf] = useState<MapTF>('M15')
+  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true })
+  const [scope, setScope] = useState<ZoneScope>('relevant')
+  const [showBroken, setShowBroken] = useState(false)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [now, setNow] = useState(() => Date.now())
+  const [telegram, setTelegram] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
+  const feed = useMappingFeed(true)
+
+  // Jam halaman 10 detik: cukup untuk status "candle tertutup" tanpa render tiap detik.
+  useEffect(() => {
+    const id = setInterval(() => { if (!document.hidden) setNow(Date.now()) }, 10_000)
+    return () => clearInterval(id)
+  }, [])
+
+  const { bars, quote, calendar } = feed
+  const model = useMemo(() => buildMappingModel(bars, quote, calendar, now, (quote?.spread ?? 0.2) + (mappingCost ?? 0)),
+    [bars, quote, calendar, now])
+
+  // Zona untuk chart: "relevan" = hasil peringkat; "semua" = semua zona aktif (tanpa tumpang tindih).
+  const chartZones = useMemo<ZoneInput[]>(() => {
+    const toInput = (zone: MapZone, strength: number): ZoneInput => ({
+      id: zone.id, kind: zone.kind, low: zone.low, high: zone.high, status: zone.status, baseTime: zone.baseTime,
+      label: `${zone.kind === 'demand' ? 'Demand' : 'Supply'} ${zone.tf}${zone.status === 'broken' ? ' · rusak' : ` · ${strength >= 60 ? 'Kuat' : strength >= 35 ? 'Sedang' : 'Lemah'}`}`,
+      detail: zoneDetail(zone),
+    })
+    let list: ZoneInput[]
+    if (scope === 'relevant') list = model.ranked.map(zone => toInput(zone, zone.strength))
+    else {
+      const active = ZONE_TFS.flatMap(tf => model.zonesByTf[tf] ?? []).filter(zone => zone.status !== 'broken')
+        .map(zone => ({ zone, strength: zoneStrength(zone) })).sort((a, b) => b.strength - a.strength)
+      const kept: typeof active = []
+      for (const item of active) {
+        if (kept.some(other => other.zone.kind === item.zone.kind && item.zone.low <= other.zone.high && other.zone.low <= item.zone.high)) continue
+        kept.push(item)
+        if (kept.length >= 16) break
+      }
+      list = kept.map(item => toInput(item.zone, item.strength))
+    }
+    if (showBroken) {
+      const broken = (model.zonesByTf[chartTf] ?? []).filter(zone => zone.status === 'broken').slice(-8)
+      list = [...list, ...broken.map(zone => toInput(zone, 0))]
+    }
+    return list
+  }, [model.ranked, model.zonesByTf, scope, showBroken, chartTf])
+
+  const regimeRange = model.regime?.range ?? null
+  const levels = useMemo<ChartLevel[]>(() => {
+    const lv = model.levels
+    const out: ChartLevel[] = lv ? [
+      { price: lv.pdh, title: 'PDH', color: 'rgba(252,165,165,0.7)' },
+      { price: lv.pdl, title: 'PDL', color: 'rgba(110,231,183,0.7)' },
+      { price: lv.pivot, title: 'Pivot', color: 'rgba(255,255,255,0.45)', dashed: true },
+    ] : []
+    if (regimeRange && chartTf === 'M15') {
+      out.push({ price: regimeRange.high, title: 'Range atas', color: 'rgba(125,211,252,0.8)', dashed: true })
+      out.push({ price: regimeRange.low, title: 'Range bawah', color: 'rgba(125,211,252,0.8)', dashed: true })
+    }
+    return out
+  }, [model.levels, regimeRange, chartTf])
+
+  const ranked = model.ranked
+  const focusZone = useCallback((id: string | null) => {
+    setSelectedId(id)
+    if (!id) return
+    if (!ranked.some(zone => zone.id === id)) setScope('all')
+    document.getElementById('mapping-chart')?.scrollIntoView({
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start',
+    })
+  }, [ranked])
+
+  async function sendTelegramTest() {
+    setTelegram('sending')
+    try {
+      const { data } = await createClient().auth.getSession()
+      if (!data.session) throw new Error('Sesi tidak tersedia')
+      const response = await fetch('/api/admin/mapping-telegram-test', { method: 'POST', headers: { Authorization: `Bearer ${data.session.access_token}` } })
+      if (!response.ok) throw new Error('Gagal kirim')
+      setTelegram('sent')
+    } catch {
+      setTelegram('failed')
+    }
+  }
+
+  const chartBars = bars[chartTf] ?? []
+  const feedState = model.marketClosed ? 'closed' : feed.quoteError && !model.quoteFresh ? 'error' : model.fresh ? 'live' : 'delayed'
+  const change = quote?.changePct ?? null
+
+  return (
+    <main className="min-h-dvh bg-[#060a09] text-white">
+      <header className="sticky top-0 z-30 border-b border-white/[0.06] bg-[#060a09]/90 backdrop-blur">
+        <div className="mx-auto flex max-w-[1500px] items-center justify-between gap-3 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-3">
+            <Link href="/terminal" aria-label="Kembali ke Terminal" className="grid size-10 shrink-0 place-items-center rounded-xl border border-white/10 text-white/70 transition-colors hover:bg-white/[0.06] hover:text-white">
+              <ArrowLeft size={16} aria-hidden="true" />
+            </Link>
+            <div className="min-w-0">
+              <p className="text-[11px] font-medium text-white/45">Terminal Datalitiq</p>
+              <h1 className="text-lg font-semibold tracking-tight sm:text-xl">Mapping XAU/USD</h1>
+            </div>
+          </div>
+          <div className="flex items-center gap-4 text-right">
+            <div className="hidden sm:block"><StatusDot state={feedState} /></div>
+            {model.price !== null && (
+              <div>
+                <p className="flex items-baseline justify-end gap-2">
+                  {change !== null && <span className={`text-xs font-semibold tabular-nums ${change >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>{change >= 0 ? '+' : ''}{change.toFixed(2)}%</span>}
+                  <span className="text-xl font-semibold tabular-nums sm:text-2xl">{fmt(model.price)}</span>
+                </p>
+                <p className="text-[11px] tabular-nums text-white/45">
+                  {quote?.spread !== null && quote?.spread !== undefined ? `Spread ${fmt(quote.spread)} · ` : ''}
+                  {quote?.timestamp ? wib(quote.timestamp) : model.priceSource === 'candle' ? 'dari candle M5' : ''}
+                </p>
+                <div className="mt-0.5 sm:hidden"><StatusDot state={feedState} /></div>
+              </div>
+            )}
+          </div>
+        </div>
+      </header>
+
+      <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-4 sm:px-6 sm:py-6">
+        {feedState === 'error' && <p role="status" className="rounded-xl border border-red-400/25 bg-red-400/[0.06] px-4 py-3 text-sm text-red-200">Feed harga terputus. Angka di bawah memakai data terakhir dan dicoba ulang otomatis.</p>}
+        {model.staleTfs.length > 0 && feedState !== 'closed' && <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-4 py-3 text-sm text-amber-200">Candle {model.staleTfs.join(', ')} belum segar. Kesimpulan ditahan sampai data pulih.</p>}
+
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+          <SummaryCard model={model} onFocusZone={focusZone} />
+          <LevelsCard model={model} now={now} />
+        </div>
+
+        <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+          <Panel id="mapping-chart" title="Chart zona" icon={CandlestickChart} className="min-w-0"
+            right={<span className="text-[11px] text-white/40">Arahkan / klik kotak zona untuk detail</span>}>
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div role="group" aria-label="Timeframe chart" className="flex flex-wrap gap-0.5 rounded-xl border border-white/[0.07] bg-black/30 p-0.5">
+                  {MAP_TFS.map(tf => (
+                    <button key={tf} type="button" aria-pressed={chartTf === tf} onClick={() => setChartTf(tf)}
+                      className={`min-h-9 rounded-lg px-2.5 text-xs font-semibold tabular-nums transition-colors ${chartTf === tf ? 'bg-primary/15 text-primary' : 'text-white/55 hover:bg-white/[0.06] hover:text-white'}`}>{tf}</button>
+                  ))}
+                </div>
+                <div role="group" aria-label="Lingkup zona" className="flex gap-0.5 rounded-xl border border-white/[0.07] bg-black/30 p-0.5">
+                  {([['relevant', 'Zona relevan'], ['all', 'Semua aktif']] as const).map(([value, label]) => (
+                    <button key={value} type="button" aria-pressed={scope === value} onClick={() => setScope(value)}
+                      className={`min-h-9 rounded-lg px-2.5 text-xs font-semibold transition-colors ${scope === value ? 'bg-white/[0.1] text-white' : 'text-white/55 hover:text-white'}`}>{label}</button>
+                  ))}
+                </div>
+              </div>
+              <div role="group" aria-label="Layer chart" className="flex flex-wrap gap-1.5">
+                {([['zones', 'Zona'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level & range']] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={layers[key]} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${layers[key] ? 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
+                ))}
+                {ZONE_TFS.includes(chartTf) && (
+                  <button type="button" aria-pressed={showBroken} onClick={() => setShowBroken(value => !value)}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${showBroken ? 'border-white/30 bg-white/[0.08] text-white/85' : 'border-white/10 text-white/45 hover:text-white/80'}`}>Zona rusak {chartTf}</button>
+                )}
+              </div>
+            </div>
+            <div className="-mx-4 mt-3 border-t border-white/[0.05] sm:-mx-5">
+              {chartBars.length ? (
+                <MappingChart tf={chartTf} bars={chartBars} zones={chartZones} levels={levels} layers={layers} selectedId={selectedId} onSelect={setSelectedId} />
+              ) : (
+                <div role="status" className="grid h-[420px] place-items-center text-sm text-white/50 sm:h-[520px]">
+                  {feed.errors[chartTf] ? `Candle ${chartTf} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTf}…`}
+                </div>
+              )}
+            </div>
+            <p className="mt-2 text-[11px] text-white/40">
+              Garis penuh = zona segar, putus-putus = sudah diuji. Zona ditambatkan ke candle base di timeframe asalnya.
+              {feed.errors[chartTf] && chartBars.length > 0 ? ' · Menampilkan candle terakhir.' : ''}
+            </p>
+          </Panel>
+          <ZoneList model={model} selectedId={selectedId} onSelect={focusZone} now={now} />
+        </div>
+
+        <TimeframeMatrix model={model} />
+
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <RegimeCard model={model} m15={bars.M15 ?? []} onShowRange={() => {
+            setChartTf('M15')
+            setLayers(current => ({ ...current, levels: true }))
+            document.getElementById('mapping-chart')?.scrollIntoView({ block: 'start' })
+          }} />
+          <FomoCard model={model} />
+        </div>
+
+        <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-[11px] text-white/40">
+          <p>
+            Sumber harga: {quote?.source === 'Twelve Data' ? 'Twelve Data (cadangan)' : 'biquote.io'} · candle {MAP_TFS.filter(tf => bars[tf]).map(tf => `${tf} ${bars[tf]!.length}`).join(', ')} · XAU/USD 1 pip = $0,10
+          </p>
+          {isAdmin && (
+            <span className="flex items-center gap-2">
+              <button type="button" disabled={telegram === 'sending'} onClick={sendTelegramTest}
+                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 font-semibold text-white/70 transition-colors hover:bg-white/[0.06] disabled:opacity-50">
+                <Send size={12} aria-hidden="true" />{telegram === 'sending' ? 'Mengirim…' : 'Tes alert Telegram'}
+              </button>
+              <span role="status">{telegram === 'sent' ? 'Terkirim.' : telegram === 'failed' ? 'Gagal.' : ''}</span>
+            </span>
+          )}
+        </footer>
+      </div>
+    </main>
+  )
+}

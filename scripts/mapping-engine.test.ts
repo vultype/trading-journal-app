@@ -1,0 +1,135 @@
+// Jalankan: node --no-warnings --import ./scripts/lib/register-ts.mjs --test scripts/mapping-engine.test.ts
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { closedBars, TF_MS, type Bar } from '../src/lib/mapping/core'
+import { detectZones, rankZones } from '../src/lib/mapping/zones'
+import { regimeSeries, regimeVerdict } from '../src/lib/mapping/regime'
+import { alignment, dominantBias, readTimeframe } from '../src/lib/mapping/trend'
+import { fomoRisk } from '../src/lib/mapping/fomo'
+import { marketSummary } from '../src/lib/mapping/summary'
+import { normalizeDaily } from '../src/lib/terminal-market-data'
+
+const M15 = TF_MS.M15
+const flat = (n: number, price = 100, width = 0.5, start = 0): Bar[] =>
+  Array.from({ length: n }, (_, i) => ({ t: start + i * M15, o: price, h: price + width, l: price - width, c: price + (i % 2 ? 0.1 : -0.1) }))
+
+test('zona demand: base kecil + impuls ≥ 1 ATR, lalu segar → diuji → rusak', () => {
+  const bars = flat(30)
+  const t = (i: number) => i * M15
+  bars.push({ t: t(30), o: 100, h: 100.3, l: 99.4, c: 99.9 })         // base
+  bars.push({ t: t(31), o: 99.9, h: 102.5, l: 99.8, c: 102.4 })       // impuls
+  bars.push({ t: t(32), o: 102.4, h: 103, l: 102, c: 102.8 })
+  let zones = detectZones(bars, 'M15').filter(zone => zone.baseTime === t(30) && zone.kind === 'demand')
+  assert.equal(zones.length, 1)
+  assert.equal(zones[0].status, 'fresh')
+  assert.equal(zones[0].distal, 99.4)
+  assert.ok(zones[0].proximal > zones[0].distal && zones[0].proximal <= 100.3)
+
+  bars.push({ t: t(33), o: 102, h: 102, l: 99.8, c: 100.5 })          // sentuh
+  zones = detectZones(bars, 'M15').filter(zone => zone.baseTime === t(30) && zone.kind === 'demand')
+  assert.equal(zones[0].status, 'tested')
+  assert.equal(zones[0].touches, 1)
+
+  bars.push({ t: t(34), o: 100.5, h: 100.6, l: 98.8, c: 99 })          // close di bawah distal
+  zones = detectZones(bars, 'M15').filter(zone => zone.baseTime === t(30) && zone.kind === 'demand')
+  assert.equal(zones[0].status, 'broken')
+  assert.equal(rankZones({ M15: zones }, 99, 1).length, 0, 'zona rusak tidak boleh ditampilkan')
+})
+
+test('rankZones menggabungkan zona tumpang tindih dan mencatat konfluensi', () => {
+  const base = { proximal: 101, distal: 100, low: 100, high: 101, baseTime: 0, formedTime: 0, departureAtr: 2, widthAtr: 0.5, atr: 2, touches: 0, lastTouchTime: null, status: 'fresh' as const, brokenTime: null, ageBars: 5 }
+  const ranked = rankZones({
+    M15: [{ ...base, id: 'a', tf: 'M15', kind: 'demand' }],
+    H1: [{ ...base, id: 'b', tf: 'H1', kind: 'demand', low: 100.5, high: 101.5, proximal: 101.5, distal: 100.5 }],
+  }, 103, 1)
+  assert.equal(ranked.length, 1)
+  assert.equal(ranked[0].confluence.length, 1)
+  assert.equal(ranked[0].distance, 103 - ranked[0].high)
+})
+
+test('regime: tren lurus = bullish, range rapat = sideways, histeresis menahan 1 candle lawan', () => {
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  assert.equal(regimeSeries(trend, M15)?.state, 'bullish')
+  const range = flat(80, 100, 0.6)
+  assert.equal(regimeSeries(range, M15)?.state, 'sideways')
+  const noisy = [...trend, { t: 80 * M15, o: 181, h: 181.5, l: 178, c: 178.5 }]
+  assert.equal(regimeSeries(noisy, M15)?.state, 'bullish', 'satu candle lawan belum mengubah status')
+})
+
+test('bias: D1 + H4 searah = kuat, berlawanan = netral; konflik intraday dilaporkan', () => {
+  const up: Bar[] = Array.from({ length: 60 }, (_, i) => ({ t: i * TF_MS.D1, o: 100 + i, h: 101 + i, l: 99.5 + i, c: 100.8 + i }))
+  const down: Bar[] = up.map((bar, i) => ({ ...bar, o: 200 - i, h: 201 - i, l: 199 - i, c: 199.2 - i }))
+  const d1 = readTimeframe(up, 'D1')!, h4 = readTimeframe(up, 'H4')!
+  assert.equal(dominantBias(d1, h4).direction, 'bullish')
+  assert.equal(dominantBias(d1, h4).strength, 'kuat')
+  assert.equal(dominantBias(d1, readTimeframe(down, 'H4')).direction, 'neutral')
+  const m15 = readTimeframe(down, 'M15')!
+  assert.ok(alignment([d1, h4, m15]).conflicts.length > 0)
+})
+
+test('FOMO beli tinggi saat harga jauh di atas EMA dan dekat puncak range', () => {
+  const bars: Bar[] = [...flat(30), ...Array.from({ length: 6 }, (_, i) => ({ t: (30 + i) * M15, o: 100 + i * 2, h: 102.2 + i * 2, l: 99.9 + i * 2, c: 102 + i * 2 }))]
+  const result = fomoRisk(112, bars, bars, [])!
+  assert.equal(result.buy.level, 'Tinggi')
+  assert.ok(result.sell.score < result.buy.score)
+})
+
+test('ringkasan scalper: dipimpin regime M15; data basi & news tetap didahulukan', () => {
+  const neutral = { direction: 'neutral' as const, strength: 'lemah' as const, basis: [], reasons: ['x'] }
+  const base = { fresh: true, marketClosed: false, news: null, bias: neutral, regime: null, conflicts: [], fomo: null, zones: [], price: 100 }
+  assert.match(marketSummary(base).headline, /Menunggu data M15/)
+  assert.match(marketSummary({ ...base, fresh: false }).headline, /belum segar/)
+  assert.match(marketSummary({ ...base, news: { title: 'CPI', time: Date.now() } }).headline, /News/)
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const up = regimeSeries(trend, M15)!
+  assert.match(marketSummary({ ...base, regime: up, price: 181 }).headline, /Trend bullish, fokus cari buy/)
+  const side = regimeSeries(flat(80, 100, 0.6), M15)!
+  assert.match(marketSummary({ ...base, regime: side }).headline, /sideways|sepi/i)
+})
+
+test('kesimpulan regime: sideways, sepi, dan bias batal', () => {
+  const side = regimeSeries(flat(80, 100, 0.6), M15)!
+  assert.match(regimeVerdict(side, 100).title, /Market sideways, wait and see/)
+  const quiet = regimeSeries([...flat(60, 100, 3), ...flat(30, 100, 0.4, 60 * M15)], M15)!
+  assert.ok(quiet.activity < 0.7)
+  assert.match(regimeVerdict(quiet, 100).title, /Market sedang sepi/)
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const drop = (k: number): Bar[] => Array.from({ length: k }, (_, i) => ({ t: (80 + i) * M15, o: 180 - i * 1.5, h: 180.6 - i * 1.5, l: 178.2 - i * 1.5, c: 178.5 - i * 1.5 }))
+  const weak = regimeSeries([...trend, ...drop(6)], M15)!
+  assert.match(regimeVerdict(weak, 171).title, /Trend bullish melemah · jangan buy dulu/)
+  assert.match(marketSummary({ fresh: true, marketClosed: false, news: null, bias: { direction: 'neutral', strength: 'lemah', basis: [], reasons: [] }, regime: weak, conflicts: [], fomo: null, zones: [], price: 171 }).headline, /melemah/)
+  const turned = regimeSeries([...trend, ...drop(8)], M15)!
+  const verdict = regimeVerdict(turned, 168)
+  assert.equal(turned.state, 'transition', `state ${turned.state}`)
+  assert.match(verdict.title, /Bias bullish batal · Bearish belum terkonfirmasi/)
+})
+
+test('closedBars membuang candle yang masih berjalan', () => {
+  const bars = flat(5)
+  assert.equal(closedBars(bars, 'M15', 4 * M15 + 1).length, 4)
+  assert.equal(closedBars(bars, 'M15', 5 * M15).length, 5)
+})
+
+test('normalizeDaily: Minggu dilipat ke Senin, Jumat hilang diisi dari H4', () => {
+  const day = (iso: string) => Date.parse(iso + 'T00:00:00Z')
+  const row = (t: number, o: number, h: number, l: number, c: number, complete = true) => ({ t, o, h, l, c, complete })
+  const daily = [
+    row(day('2026-12-03'), 10, 12, 9, 11),                 // Kamis
+    row(day('2026-12-06'), 20, 21, 19.5, 20.5),            // Minggu (parsial)
+    row(day('2026-12-07'), 20.5, 23, 18, 22),              // Senin
+    row(day('2026-12-08'), 22, 22.5, 21, 21.5, false),     // Selasa berjalan
+  ]
+  const h4 = [0, 4, 8, 12, 16].map((hour, i) => row(day('2026-12-04') + hour * 3_600_000, 11 + i, 13 + i, 10 + i, 12 + i))
+  const out = normalizeDaily(daily, h4)
+  assert.deepEqual(out.map(bar => new Date(bar.t).toISOString().slice(0, 10)), ['2026-12-03', '2026-12-04', '2026-12-07', '2026-12-08'])
+  const monday = out[2]
+  assert.equal(monday.o, 20)        // open dari sesi Minggu
+  assert.equal(monday.h, 23)
+  assert.equal(monday.l, 18)
+  assert.equal(monday.c, 22)
+  assert.equal(monday.complete, true)
+  const friday = out[1]
+  assert.equal(friday.o, 11)
+  assert.equal(friday.c, 16)
+  assert.equal(friday.h, 17)
+})

@@ -155,12 +155,18 @@ export function usMarketOpen(now = Date.now()): boolean {
 // Saat bursa AS tutup, SPY/QQQ/VIXY beku → bobotnya diperkecil, andalkan BTC (24/7).
 export function riskOnScore(cross: { spy: CrossQuote; qqq: CrossQuote; vixy: CrossQuote; btc: CrossQuote }, usOpen = true): number {
   const eqW = usOpen ? 1 : 0.25 // bobot ekuitas AS saat bursa tutup dikecilkan
-  let s = 0, n = 0
-  if (cross.spy) { s += clamp(cross.spy.changePct / 1.5, -1, 1) * eqW; n += eqW }
-  if (cross.qqq) { s += clamp(cross.qqq.changePct / 1.8, -1, 1) * eqW; n += eqW }
-  if (cross.vixy) { s += clamp(-cross.vixy.changePct / 4, -1, 1) * eqW; n += eqW }
-  if (cross.btc) { s += clamp(cross.btc.changePct / 4, -1, 1) * 0.5; n += 0.5 }
-  return n ? s / n : 0
+  const btcW = 0.5
+  let s = 0
+  if (cross.spy) s += clamp(cross.spy.changePct / 1.5, -1, 1) * eqW
+  if (cross.qqq) s += clamp(cross.qqq.changePct / 1.8, -1, 1) * eqW
+  if (cross.vixy) s += clamp(-cross.vixy.changePct / 4, -1, 1) * eqW
+  if (cross.btc) s += clamp(cross.btc.changePct / 4, -1, 1) * btcW
+  // Dibagi bobot PENUH, bukan bobot yang kebetulan tersedia. Sumber yang hilang
+  // dihitung netral (0), bukan dinormalkan hilang: dulu saat bursa tutup dan
+  // hanya BTC yang ada, BTC +5% menghasilkan risk-on = +1 (maksimum) — satu aset
+  // kripto saja memberi skor sentimen −100 penuh. Dengan keempat sumber ada,
+  // hasilnya identik dengan sebelumnya.
+  return s / (3 * eqW + btcW)
 }
 // dollarLive = %change UUP (proxy dolar) real-time. Bila ada, arah dolar intraday
 // pakai UUP (bergerak live), FRED cuma untuk yield/real-yield yang lebih lambat.
