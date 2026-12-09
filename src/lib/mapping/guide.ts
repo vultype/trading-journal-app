@@ -25,7 +25,9 @@ export type GuideStep = {
 export type PlanTarget = { label: string; price: number; pips: number; rr: number }
 export type EntryPlan = {
   side: 'buy' | 'sell'
-  mode: 'trend' | 'range' | 'breakout'
+  mode: 'trend' | 'range' | 'breakout' | 'scalp'
+  /** Setup melawan bias hari ini (scalp tipis). */
+  counter?: boolean
   /** Nama area: "Demand M15" / "Tepi bawah range". */
   area: string
   entryLow: number
@@ -36,6 +38,14 @@ export type EntryPlan = {
   stopPips: number
   targets: PlanTarget[]
 }
+export type GuideTouch = {
+  direction: 'bullish' | 'bearish'
+  zone: { id: string; label: string; low: number; high: number; distal: number }
+  verdict: { title: string }
+  /** true = melawan bias hari ini (scalp tipis). */
+  counter: boolean
+  plan: { entry: number; stop: number; targets: number[] } | null
+}
 export type GuideMode = 'trend' | 'range' | 'breakout' | 'none'
 export type EntryGuide = {
   side: 'buy' | 'sell' | 'wait'
@@ -44,7 +54,12 @@ export type EntryGuide = {
   /** Kesimpulan untuk kartu ringkasan (sumber yang sama dengan panduan). */
   story: { tone: 'bullish' | 'bearish' | 'neutral' | 'warning'; headline: string; action: string }
   /** Harga sedang di area entry searah bias (zona / tepi range / retest) — pemicu notifikasi Telegram. */
-  touch: { direction: 'bullish' | 'bearish'; zone: { id: string; label: string; low: number; high: number; distal: number }; verdict: { title: string } } | null
+  touch: GuideTouch | null
+  /**
+   * Scalp tipis: harga sedang DI zona yang tidak dipakai setup utama (biasanya melawan
+   * bias hari ini). Target pendek, lot kecil.
+   */
+  scalp: { plan: EntryPlan; touch: GuideTouch; note: string } | null
   /** Zona yang perlu dipantau beserta perannya. */
   watch: { zone: RankedZone; role: string }[]
   headline: string
@@ -103,7 +118,7 @@ const nearestOf = (zones: RankedZone[], kind: 'demand' | 'supply') =>
   zones.filter(zone => zone.kind === kind).sort((a, b) => a.distance - b.distance)[0] ?? null
 
 function buildPlan(
-  side: 'buy' | 'sell', mode: 'trend' | 'range' | 'breakout', price: number,
+  side: 'buy' | 'sell', mode: EntryPlan['mode'], price: number,
   area: { name: string; low: number; high: number; stopRef: number },
   targets: { label: string; price: number }[], buffer: number,
 ): EntryPlan {
@@ -136,7 +151,7 @@ function buildPlan(
 export function entryGuide(input: GuideInput): EntryGuide {
   const { price, fresh, marketClosed, news, dayBias, regime, verdictTone, zones, fomo, reads, m1, m5, levels, atr, cost } = input
   const idle = (headline: string, next: string): EntryGuide => ({
-    side: 'wait', mode: 'none', state: 'idle', headline, next, steps: [], met: 0, plan: null, watch: [], touch: null,
+    side: 'wait', mode: 'none', state: 'idle', headline, next, steps: [], met: 0, plan: null, watch: [], touch: null, scalp: null,
     story: { tone: 'neutral', headline, action: next },
   })
   if (marketClosed) return idle('Pasar tutup', 'Tunggu pasar buka.')
@@ -333,15 +348,50 @@ export function entryGuide(input: GuideInput): EntryGuide {
 
   // Notifikasi: harga di area searah bias, data aman, dan kondisi M15 mendukung (bukan tren melemah / breakout belum jadi).
   const regimeOk = steps.find(step => step.key === 'regime')?.status
-  const touch: EntryGuide['touch'] = !blocked && side !== 'wait' && area && inArea && (regimeOk === 'ok' || regimeOk === 'warn')
+  const toTouch = (p: EntryPlan | null) => p ? { entry: p.entry, stop: p.stop, targets: p.targets.map(t => t.price) } : null
+  const touch: GuideTouch | null = !blocked && side !== 'wait' && area && inArea && (regimeOk === 'ok' || regimeOk === 'warn')
     ? {
       direction: want as 'bullish' | 'bearish',
       zone: { id: `${mode}:${side}:${own && mode === 'trend' ? own.id : (buy ? area.low : area.high).toFixed(0)}`, label: area.name, low: area.low, high: area.high, distal: area.stopRef },
-      verdict: { title: story.headline },
+      verdict: { title: story.headline }, counter: false, plan: toTouch(plan),
     } : null
+
+  // ── 6. SCALP TIPIS: harga di zona yang bukan setup utama (biasanya melawan bias) ──
+  let scalp: EntryGuide['scalp'] = null
+  if (!blocked && !touch) {
+    const hit = zones
+      .filter(z => z.distance <= ZONE_REACH && !(touch && z.id === own?.id))
+      .sort((a, b) => a.distance - b.distance || b.strength - a.strength)[0]
+    if (hit) {
+      const sBuy = hit.kind === 'demand'
+      const sSide = sBuy ? 'buy' : 'sell'
+      const dir: 'bullish' | 'bearish' = sBuy ? 'bullish' : 'bearish'
+      const counter = bias !== 'neutral' && bias !== dir
+      const opp = nearestOf(zones, sBuy ? 'supply' : 'demand')
+      const sPlan = buildPlan(sSide, 'scalp', price, { name: hit.label, low: hit.low, high: hit.high, stopRef: hit.distal },
+        opp ? [{ label: opp.label, price: sBuy ? opp.low : opp.high }] : [], cost + 0.1 * atr)
+      // Scalp tipis: TP1 = 1R, TP2 = zona lawan bila dekat (≤ 2R) selain itu 1,5R.
+      const risk = Math.abs(sPlan.entry - sPlan.stop)
+      const sign = sBuy ? 1 : -1
+      const t2 = opp && Math.abs((sBuy ? opp.low : opp.high) - sPlan.entry) <= risk * 2 && Math.abs((sBuy ? opp.low : opp.high) - sPlan.entry) > risk
+        ? { label: opp.label, price: sBuy ? opp.low : opp.high } : { label: 'TP 1,5R', price: sPlan.entry + sign * risk * 1.5 }
+      sPlan.targets = [{ label: 'TP 1R', price: sPlan.entry + sign * risk }, t2].map(t => ({
+        label: t.label, price: t.price, pips: toPips(t.price - sPlan.entry), rr: risk > 0 ? Math.round(Math.abs(t.price - sPlan.entry) / risk * 10) / 10 : 0,
+      }))
+      sPlan.counter = counter
+      const note = counter
+        ? `Melawan bias hari ini (${bias}) — scalp tipis: lot kecil, ambil TP1, stop tidak digeser.`
+        : 'Zona di luar setup utama — scalp tipis dengan target pendek.'
+      scalp = {
+        plan: sPlan, note,
+        touch: { direction: dir, zone: { id: `scalp:${hit.id}`, label: hit.label, low: hit.low, high: hit.high, distal: hit.distal },
+          verdict: { title: `${counter ? 'Scalp melawan bias' : 'Scalp tipis'} · ${sSide.toUpperCase()} di ${hit.label}` }, counter, plan: toTouch(sPlan) },
+      }
+    }
+  }
 
   return {
     side, mode, state: blocked ? 'blocked' : ready ? 'ready' : side === 'wait' ? 'idle' : 'waiting',
-    story, watch, headline, next, steps, met, plan, touch,
+    story, watch, headline, next, steps, met, plan, touch, scalp,
   }
 }

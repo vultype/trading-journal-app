@@ -216,3 +216,39 @@ test('panduan entry tidak pernah melawan bias hari ini (kasus range-top, M1 naik
   assert.equal(mid.side, 'wait')
   assert.equal(mid.mode, 'range')
 })
+
+test('scalp tipis: harga di zona lawan bias → plan pendek + notif bertanda counter', async () => {
+  const { entryGuide } = await import('../src/lib/mapping/guide')
+  const { formatTouchAlert, advanceTouch } = await import('../src/lib/mapping-alert-flow')
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const raw = regimeSeries(trend, M15)!
+  const regime = { ...raw, state: 'transition' as const, previous: null, potentialSideways: false, range: null, box: null, breakout: null, activity: 1 }
+  const base = { proximal: 190, distal: 192, low: 190, high: 192, baseTime: 0, formedTime: 0, departureAtr: 2, widthAtr: 0.5, atr: 2, touches: 0, lastTouchTime: null, status: 'fresh' as const, brokenTime: null, ageBars: 5 }
+  const zones = rankZones({ M15: [{ ...base, id: 's', tf: 'M15', kind: 'supply' }, { ...base, id: 'd', tf: 'M15', kind: 'demand', low: 180, high: 182, proximal: 182, distal: 180 }] }, 191, 1.4)
+  const g = entryGuide({ price: 191, fresh: true, marketClosed: false, news: null, dayBias: { direction: 'bullish', score: 4, strength: 'kuat', parts: [], summary: 'D1 & H4 bullish' },
+    regime, verdictTone: 'neutral', zones, fomo: null, reads: [], m1: [], m5: [], levels: null, atr: 2, cost: 0.2 })
+  assert.ok(g.scalp, 'harga di supply → scalp tersedia')
+  assert.equal(g.scalp!.plan.side, 'sell')
+  assert.equal(g.scalp!.touch.counter, true, 'sell melawan bias bullish')
+  assert.ok(g.scalp!.plan.stop > 192, 'SL di atas supply')
+  assert.equal(g.scalp!.plan.targets[0].rr, 1, 'TP1 = 1R')
+  const state = advanceTouch({ version: 2 }, g.scalp!.touch, 191, 1_000, 'bullish')
+  const text = formatTouchAlert(state.pendingTouch!)
+  assert.match(text, /SCALP TIPIS/)
+  assert.match(text, /SL \d/)
+  assert.match(text, /TP1 \d/)
+})
+
+test('ruang gerak harian: ADR, terpakai, sisa ruang', async () => {
+  const { dailyRange } = await import('../src/lib/mapping/daily-range')
+  const D = TF_MS.D1
+  const d1: Bar[] = Array.from({ length: 12 }, (_, i) => ({ t: i * D, o: 100, h: 105, l: 95, c: 101 }))
+  d1.push({ t: 12 * D, o: 100, h: 103, l: 98, c: 102 })
+  const r = dailyRange(d1, [], 102, 12 * D + 3_600_000, 10)!
+  assert.equal(r.adr, 10)
+  assert.equal(r.todayRange, 5)
+  assert.equal(r.used, 0.5)
+  assert.equal(r.projHigh, 108)
+  assert.equal(r.roomUp, 6)
+  assert.equal(r.roomDown, 9)
+})

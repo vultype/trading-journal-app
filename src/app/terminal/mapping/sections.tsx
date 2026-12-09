@@ -132,7 +132,7 @@ function ZoneRow({ zone, active, onSelect, now }: { zone: RankedZone; active: bo
 
 // ───────────────────────── Regime ─────────────────────────
 const NO_ZONES: ZoneInput[] = []
-const RANGE_LAYERS: ChartLayers = { zones: false, ema: true, vwap: false, levels: false, range: true }
+const RANGE_LAYERS: ChartLayers = { zones: false, ema: true, vwap: false, levels: false, range: true, plan: false }
 const noop = () => {}
 
 export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggleExpand }: { model: MappingModel; m15: Bar[]; onShowRange?: () => void; expanded?: boolean; onToggleExpand?: () => void }) {

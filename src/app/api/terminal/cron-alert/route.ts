@@ -8,7 +8,7 @@ import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, regimeOf, efficiencyRatio, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
 import { sendTelegram } from '@/lib/telegram'
-import { alertStateConfigured, logPrediction, evaluateDuePredictions, withZoneTouchState } from '@/lib/alert-state'
+import { alertStateConfigured, logPrediction, evaluateDuePredictions, recordAlertLog, withZoneTouchState, type AlertLogEntry } from '@/lib/alert-state'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
@@ -57,26 +57,33 @@ async function notifyMapping(
   const zones = current ? model.ranked : []
   const quoteLive = !!quote?.timestamp && now - quote.timestamp < 120_000
   const bias = model.dayBias.direction
+  const log: AlertLogEntry[] = []
   const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
     let state = advanceRegime(previous, current, zones, bias)
     let count = 0
     if (current && state.pending?.at === current.closedAt) {
-      const sent = await sendTelegram(formatMappingAlert(state.pending), chatId)
+      const text = formatMappingAlert(state.pending)
+      const sent = await sendTelegram(text, chatId)
+      log.push({ at: now, kind: 'regime', title: `Regime M15 → ${state.pending.to}`, text, ok: sent.ok, ...(sent.ok ? {} : { error: sent.error }) })
       if (!sent.ok) return { state, result: { status: 'error', count, error: sent.error } }
       state = { ...state, pending: undefined }
       count++
     }
-    // Harga menyentuh area entry searah bias hari ini → notif (butuh harga live, tanpa news berdampak tinggi).
+    // Harga menyentuh area entry (setup utama searah bias, atau scalp tipis melawan bias) → notif.
     const signal = quoteLive && !model.news ? model.touch : null
     state = advanceTouch(state, signal, price, now, bias)
     if (state.pendingTouch) {
-      const sent = await sendTelegram(formatTouchAlert(state.pendingTouch), chatId)
+      const text = formatTouchAlert(state.pendingTouch)
+      const sent = await sendTelegram(text, chatId)
+      log.push({ at: now, kind: state.pendingTouch.counter || state.pendingTouch.zoneId.startsWith('scalp:') ? 'scalp' : 'touch', title: state.pendingTouch.title, text, ok: sent.ok, ...(sent.ok ? {} : { error: sent.error }) })
       if (!sent.ok) return { state: { ...state, pendingTouch: undefined }, result: { status: 'error', count, error: sent.error } }
       state = { ...state, touched: { ...state.touched, [state.pendingTouch.zoneId]: now }, pendingTouch: undefined }
       count++
     }
     return { state, result: { status: current ? 'checked' : 'stale', count } }
   })
+  const detail = !quoteLive ? 'harga belum live' : model.news ? `news: ${model.news.title}` : model.touch ? `di area: ${model.touch.zone.label}` : model.guide.headline
+  await recordAlertLog(log, { at: now, status: result?.status ?? 'already_running', detail })
   return result ?? { status: 'already_running', count: 0 }
 }
 

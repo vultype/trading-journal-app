@@ -176,3 +176,38 @@ export async function withZoneTouchState<T>(
     if (saved.error) throw new Error(`Supabase write: ${saved.error.message}`)
   }
 }
+
+// ── Log notifikasi Mapping (tampil di halaman Mapping, admin) ──
+// Disimpan di terminal_alert_state id 'mapping_alert_log' — tanpa tabel baru. Maks 60 entri.
+export type AlertLogEntry = {
+  at: number
+  kind: 'touch' | 'scalp' | 'regime' | 'demo'
+  title: string
+  text: string
+  ok: boolean
+  error?: string
+}
+export type AlertLog = { entries: AlertLogEntry[]; lastCheck?: { at: number; status: string; detail?: string } }
+const LOG_ROW_ID = 'mapping_alert_log'
+const LOG_MAX = 60
+
+export async function getAlertLog(): Promise<AlertLog> {
+  const c = client(); if (!c) return { entries: [] }
+  const { data, error } = await c.from('terminal_alert_state').select('state').eq('id', LOG_ROW_ID).maybeSingle()
+  if (error) throw new Error(`Supabase read: ${error.message}`)
+  const state = (data?.state ?? {}) as Partial<AlertLog>
+  return { entries: Array.isArray(state.entries) ? state.entries : [], lastCheck: state.lastCheck }
+}
+
+/** Tambah entri log dan/atau catat cek terakhir cron. Gagal-diam: log tidak boleh menggagalkan notifikasi. */
+export async function recordAlertLog(entries: AlertLogEntry[], lastCheck?: AlertLog['lastCheck']): Promise<void> {
+  const c = client(); if (!c) return
+  try {
+    const current = await getAlertLog()
+    const next: AlertLog = {
+      entries: [...entries, ...current.entries].sort((a, b) => b.at - a.at).slice(0, LOG_MAX),
+      lastCheck: lastCheck ?? current.lastCheck,
+    }
+    await c.from('terminal_alert_state').upsert({ id: LOG_ROW_ID, state: next, updated_at: new Date().toISOString() })
+  } catch { /* gagal-diam */ }
+}

@@ -44,7 +44,7 @@ export type MappingModel = {
   /** Arah gabungan −100..+100: bias hari ini (50%) + kondisi M15 (30%) + M5/M1 (20%). */
   meter: number
   /** Kesimpulan searah + harga di zona searah (pemicu notifikasi Telegram). */
-  touch: EntryGuide['touch']
+  touch: EntryGuide['touch'] | NonNullable<EntryGuide['scalp']>['touch']
   /** Panduan entry: checklist 7 langkah + rencana entry/stop/target. */
   guide: EntryGuide
 }
@@ -140,6 +140,6 @@ export function buildMappingModel(
   const meter = Math.round(clamp((today.score / 6) * 50 + m15Part * 30 + timing * 20, -100, 100))
 
   // Notifikasi sentuh zona = harga di area entry versi panduan (sudah searah bias hari ini).
-  const touchOk = guide.touch
+  const touchOk = guide.touch ?? guide.scalp?.touch ?? null
   return { guide, meter, touch: touchOk, dayBias: today, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }

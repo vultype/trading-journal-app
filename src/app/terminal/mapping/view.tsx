@@ -1,9 +1,8 @@
 'use client'
 
 import Link from 'next/link'
-import { ArrowLeft, CandlestickChart, Send } from 'lucide-react'
+import { ArrowLeft, CandlestickChart } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { createClient } from '@/lib/supabase'
 import { MAP_TFS, TF_MS, type MapTF } from '@/lib/mapping/core'
 import { mappingCost } from '@/lib/mapping/cost'
 import { buildMappingModel, ZONE_TFS } from '@/lib/mapping/model'
@@ -12,6 +11,8 @@ import { usd } from '@/lib/mapping/words'
 import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
 import { useMappingFeed } from './use-mapping-feed'
 import { EntryGuideCard } from './guide-card'
+import { DailyRangeCard } from './daily-range-card'
+import { AlertCenter } from './alert-center'
 import { LevelsCard } from './levels-card'
 import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './sections'
 import { SummaryCard } from './summary-card'
@@ -26,13 +27,12 @@ function zoneDetail(zone: MapZone) {
 
 export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
   const [chartTf, setChartTf] = useState<MapTF>('M15')
-  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true })
+  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true, plan: true })
   const [scope, setScope] = useState<ZoneScope>('relevant')
   const [showBroken, setShowBroken] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [rangeExpanded, setRangeExpanded] = useState(false)
-  const [telegram, setTelegram] = useState<'idle' | 'sending' | 'sent' | 'failed'>('idle')
   const feed = useMappingFeed(true)
 
   // Jam halaman 10 detik: cukup untuk status "candle tertutup" tanpa render tiap detik.
@@ -84,8 +84,18 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
       out.push({ price: regimeRange.high, title: 'Range atas', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
       out.push({ price: regimeRange.low, title: 'Range bawah', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
     }
+    // Rencana trade: garis Entry / SL / TP. Tebal & penuh saat harga sudah di area, putus-putus bila masih rencana.
+    const live = model.touch
+    const plan = live?.counter || (live && !model.guide.touch) ? model.guide.scalp?.plan : model.guide.plan ?? model.guide.scalp?.plan
+    if (plan) {
+      const inArea = !!live
+      const tag = plan.counter ? ' scalp' : ''
+      out.push({ price: plan.entry, title: `Entry ${plan.side.toUpperCase()}${tag}`, color: 'rgba(255,255,255,0.85)', dashed: !inArea, solid: inArea, group: 'plan' })
+      out.push({ price: plan.stop, title: `SL −${plan.stopPips}p`, color: 'rgba(248,113,113,0.95)', dashed: !inArea, solid: inArea, group: 'plan' })
+      plan.targets.forEach((target, i) => out.push({ price: target.price, title: `TP${i + 1} +${target.pips}p`, color: i === 0 ? 'rgba(52,211,153,0.95)' : 'rgba(52,211,153,0.6)', dashed: !inArea, solid: inArea, group: 'plan' }))
+    }
     return out
-  }, [model.levels, regimeRange, chartTf])
+  }, [model.levels, model.touch, model.guide, regimeRange, chartTf])
   const rangeBox = useMemo(() => regimeRange && model.regime && TF_MS[chartTf] <= TF_MS.H1
     ? { low: regimeRange.low, high: regimeRange.high, start: model.regime.closedAt - 12 * TF_MS.M15 } : null, [regimeRange, model.regime, chartTf])
 
@@ -98,19 +108,6 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth', block: 'start',
     })
   }, [ranked])
-
-  async function sendTelegramTest() {
-    setTelegram('sending')
-    try {
-      const { data } = await createClient().auth.getSession()
-      if (!data.session) throw new Error('Sesi tidak tersedia')
-      const response = await fetch('/api/admin/mapping-telegram-test', { method: 'POST', headers: { Authorization: `Bearer ${data.session.access_token}` } })
-      if (!response.ok) throw new Error('Gagal kirim')
-      setTelegram('sent')
-    } catch {
-      setTelegram('failed')
-    }
-  }
 
   const chartBars = bars[chartTf] ?? []
   const feedState = model.marketClosed ? 'closed' : feed.quoteError && !model.quoteFresh ? 'error' : model.fresh ? 'live' : 'delayed'
@@ -176,9 +173,9 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
                 </div>
               </div>
               <div role="group" aria-label="Layer chart" className="flex flex-wrap gap-1.5">
-                {([['zones', 'Zona'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={layers[key]} disabled={key === 'range' && !regimeRange} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
-                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
+                {([['zones', 'Zona'], ['plan', model.guide.plan || model.guide.scalp ? 'Entry · SL · TP' : 'Entry · SL · TP (belum ada)'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={layers[key]} disabled={(key === 'range' && !regimeRange) || (key === 'plan' && !model.guide.plan && !model.guide.scalp)} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : key === 'plan' ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
                 ))}
                 {ZONE_TFS.includes(chartTf) && (
                   <button type="button" aria-pressed={showBroken} onClick={() => setShowBroken(value => !value)}
@@ -196,7 +193,7 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
               )}
             </div>
             <p className="mt-2 text-[11px] text-white/40">
-              Hijau = demand (calon buy), merah = supply (calon sell), biru putus-putus = range sideways. Garis penuh = zona segar, putus-putus = sudah diuji.
+              Hijau = demand (calon buy), merah = supply (calon sell), biru putus-putus = range sideways. Garis Entry/SL/TP: tebal saat harga sudah di area, putus-putus bila masih rencana.
               {feed.errors[chartTf] && chartBars.length > 0 ? ' · Menampilkan candle terakhir.' : ''}
             </p>
           </Panel>
@@ -205,7 +202,7 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
 
         <EntryGuideCard model={model} />
 
-        <TimeframeMatrix model={model} />
+        <TimeframeMatrix model={model} bars={bars} />
 
         <div className={`grid items-start gap-4 ${rangeExpanded ? '' : 'lg:grid-cols-2'}`}>
           <RegimeCard model={model} m15={bars.M15 ?? []} expanded={rangeExpanded} onToggleExpand={() => setRangeExpanded(value => !value)} onShowRange={() => {
@@ -216,19 +213,14 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
           <FomoCard model={model} />
         </div>
 
+        <DailyRangeCard d1={bars.D1 ?? []} m15={bars.M15 ?? []} price={model.price} now={now} />
+
+        {isAdmin && <AlertCenter now={now} />}
+
         <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-4 text-[11px] text-white/40">
           <p>
             Sumber harga: {quote?.source === 'Twelve Data' ? 'Twelve Data (cadangan)' : 'biquote.io'} · candle {MAP_TFS.filter(tf => bars[tf]).map(tf => `${tf} ${bars[tf]!.length}`).join(', ')} · XAU/USD 1 pip = $0,10
           </p>
-          {isAdmin && (
-            <span className="flex items-center gap-2">
-              <button type="button" disabled={telegram === 'sending'} onClick={sendTelegramTest}
-                className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-white/10 px-3 font-semibold text-white/70 transition-colors hover:bg-white/[0.06] disabled:opacity-50">
-                <Send size={12} aria-hidden="true" />{telegram === 'sending' ? 'Mengirim…' : 'Tes alert Telegram'}
-              </button>
-              <span role="status">{telegram === 'sent' ? 'Terkirim.' : telegram === 'failed' ? 'Gagal.' : ''}</span>
-            </span>
-          )}
         </footer>
       </div>
     </main>
