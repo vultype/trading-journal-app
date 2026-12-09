@@ -43,6 +43,8 @@ export type EntryGuide = {
   state: 'ready' | 'waiting' | 'blocked' | 'idle'
   /** Kesimpulan untuk kartu ringkasan (sumber yang sama dengan panduan). */
   story: { tone: 'bullish' | 'bearish' | 'neutral' | 'warning'; headline: string; action: string }
+  /** Harga sedang di area entry searah bias (zona / tepi range / retest) — pemicu notifikasi Telegram. */
+  touch: { direction: 'bullish' | 'bearish'; zone: { id: string; label: string; low: number; high: number; distal: number }; verdict: { title: string } } | null
   /** Zona yang perlu dipantau beserta perannya. */
   watch: { zone: RankedZone; role: string }[]
   headline: string
@@ -134,7 +136,7 @@ function buildPlan(
 export function entryGuide(input: GuideInput): EntryGuide {
   const { price, fresh, marketClosed, news, dayBias, regime, verdictTone, zones, fomo, reads, m1, m5, levels, atr, cost } = input
   const idle = (headline: string, next: string): EntryGuide => ({
-    side: 'wait', mode: 'none', state: 'idle', headline, next, steps: [], met: 0, plan: null, watch: [],
+    side: 'wait', mode: 'none', state: 'idle', headline, next, steps: [], met: 0, plan: null, watch: [], touch: null,
     story: { tone: 'neutral', headline, action: next },
   })
   if (marketClosed) return idle('Pasar tutup', 'Tunggu pasar buka.')
@@ -329,8 +331,17 @@ export function entryGuide(input: GuideInput): EntryGuide {
   if (own) watch.push({ zone: own, role: `Zona ${act}${side === 'wait' ? ' (bila searah lagi)' : ''}` })
   if (opposite) watch.push({ zone: opposite, role: buy ? 'Hambatan / target (supply)' : 'Hambatan / target (demand)' })
 
+  // Notifikasi: harga di area searah bias, data aman, dan kondisi M15 mendukung (bukan tren melemah / breakout belum jadi).
+  const regimeOk = steps.find(step => step.key === 'regime')?.status
+  const touch: EntryGuide['touch'] = !blocked && side !== 'wait' && area && inArea && (regimeOk === 'ok' || regimeOk === 'warn')
+    ? {
+      direction: want as 'bullish' | 'bearish',
+      zone: { id: `${mode}:${side}:${own && mode === 'trend' ? own.id : (buy ? area.low : area.high).toFixed(0)}`, label: area.name, low: area.low, high: area.high, distal: area.stopRef },
+      verdict: { title: story.headline },
+    } : null
+
   return {
     side, mode, state: blocked ? 'blocked' : ready ? 'ready' : side === 'wait' ? 'idle' : 'waiting',
-    story, watch, headline, next, steps, met, plan,
+    story, watch, headline, next, steps, met, plan, touch,
   }
 }

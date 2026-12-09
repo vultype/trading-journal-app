@@ -62,7 +62,7 @@ const TOUCH_COOLDOWN = 4 * 3_600_000
  */
 export function advanceTouch(
   state: MappingAlertState,
-  signal: { direction: 'bullish' | 'bearish'; zone: RankedZone; verdict: { title: string } } | null,
+  signal: { direction: 'bullish' | 'bearish'; zone: { id: string; label: string; low: number; high: number; distal: number }; verdict: { title: string } } | null,
   price: number,
   now: number,
   bias?: Direction,
@@ -81,10 +81,10 @@ export function advanceTouch(
 export function formatTouchAlert(event: TouchAlert) {
   const buy = event.direction === 'bullish'
   const time = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' }).format(event.at)
-  const bias = !event.bias || event.bias === 'neutral' ? 'D1/H4: netral.'
-    : event.bias === event.direction ? 'D1/H4: searah ✅' : 'D1/H4: BERLAWANAN — ambil target pendek.'
+  const bias = !event.bias || event.bias === 'neutral' ? 'Bias hari ini: netral.'
+    : event.bias === event.direction ? 'Bias hari ini: searah ✅' : 'Bias hari ini: BERLAWANAN — ambil target pendek.'
   return [
-    `XAU/USD · Harga di zona ${buy ? 'BUY' : 'SELL'} ${buy ? '🟢' : '🔴'}`,
+    `XAU/USD · Harga menyentuh area ${buy ? 'BUY' : 'SELL'} ${buy ? '🟢' : '🔴'}`,
     event.title,
     `${event.label} ${event.low.toFixed(2)}–${event.high.toFixed(2)} · harga ${event.price.toFixed(2)} (${time} WIB)`,
     `Cari konfirmasi ${buy ? 'buy' : 'sell'} di M1/M5. Batal bila M15 close ${buy ? 'di bawah' : 'di atas'} ${event.distal.toFixed(2)} (${formatXauPips(Math.abs(event.price - event.distal))} dari harga).`,

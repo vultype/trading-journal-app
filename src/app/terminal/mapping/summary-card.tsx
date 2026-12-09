@@ -47,7 +47,7 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
           <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-white/80">{summary.action}</p>
           {touch && (
             <p className={`mt-3 inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold ring-1 ring-inset ${TONE[touch.direction].soft}`}>
-              <Send size={12} aria-hidden="true" /> Harga menyentuh zona {touch.direction === 'bullish' ? 'buy' : 'sell'} searah — notifikasi Telegram dikirim
+              <Send size={12} aria-hidden="true" /> Harga di area {touch.direction === 'bullish' ? 'buy' : 'sell'} searah bias hari ini — notifikasi Telegram dikirim
             </p>
           )}
         </div>

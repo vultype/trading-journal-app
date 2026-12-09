@@ -1,11 +1,9 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
 import { advanceRegime, advanceTouch, formatMappingAlert, formatTouchAlert } from '@/lib/mapping-alert-flow'
-import { zoneTouchSignal } from '@/lib/mapping/summary'
-import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from '@/lib/mapping/core'
-import { regimeSeries } from '@/lib/mapping/regime'
-import { dominantBias, readTimeframe } from '@/lib/mapping/trend'
-import { detectZones, rankZones } from '@/lib/mapping/zones'
+import { buildMappingModel } from '@/lib/mapping/model'
+import { GET as getCalendar } from '@/app/api/terminal/calendar/route'
+import { barsFresh, closedBars, type Bar, type MapTF } from '@/lib/mapping/core'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, regimeOf, efficiencyRatio, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
@@ -37,20 +35,28 @@ async function notifyMapping(
   sources: Partial<Record<MapTF, Promise<Candle[]>>>,
   quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>,
 ) {
-  const frames = ['M15', 'M30', 'H1', 'H4', 'D1'] as const
-  const [quote, ...loaded] = await Promise.all([quoteSource, ...frames.map(tf => sources[tf]?.catch((): Candle[] => []) ?? Promise.resolve<Candle[]>([]))])
+  const frames = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const
+  const [quote, calendar, ...loaded] = await Promise.all([
+    quoteSource,
+    getCalendar().then(r => (r.ok ? r.json() : [])).catch(() => []),
+    ...frames.map(tf => sources[tf]?.catch((): Candle[] => []) ?? Promise.resolve<Candle[]>([])),
+  ])
   const now = Date.now()
   if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
   const closed = Object.fromEntries(frames.map((tf, i) => [tf, closedBars(loaded[i], tf, now)])) as Record<(typeof frames)[number], Candle[]>
-  // Engine yang sama dengan halaman Mapping (src/lib/mapping).
-  const regime = barsFresh(closed.M15, 'M15', now) ? regimeSeries(closed.M15, TF_MS.M15) : null
-  const current = regime ? { status: regime.state, closedAt: regime.closedAt } : null
-  const price = quote?.price ?? closed.M15.at(-1)?.c ?? 0
-  const refAtr = atrSeries(closed.M15).at(-1) ?? 0
-  // Zona M15/M30 — sama dengan halaman Mapping (gaya scalping).
-  const zones = current ? rankZones({ M15: detectZones(closed.M15, 'M15'), M30: detectZones(closed.M30, 'M30') }, price, refAtr) : []
+  // Engine yang sama dengan halaman Mapping & dashboard (src/lib/mapping): bias hari ini → M15 → timing.
+  const events = Array.isArray(calendar) ? calendar.filter((e: { time?: number; title?: unknown }) => Number.isFinite(e?.time) && typeof e?.title === 'string') : []
+  const model = buildMappingModel(
+    Object.fromEntries(frames.map((tf, i) => [tf, loaded[i]])) as Partial<Record<MapTF, Candle[]>>,
+    quote ? { price: quote.price, timestamp: quote.timestamp ?? null, marketState: quote.marketState ?? null, spread: quote.spread ?? null } : null,
+    events, now,
+  )
+  const regime = model.regime
+  const current = barsFresh(closed.M15, 'M15', now) && regime ? { status: regime.state, closedAt: regime.closedAt } : null
+  const price = model.price ?? 0
+  const zones = current ? model.ranked : []
   const quoteLive = !!quote?.timestamp && now - quote.timestamp < 120_000
-  const bias = dominantBias(readTimeframe(closed.D1, 'D1'), readTimeframe(closed.H4, 'H4')).direction
+  const bias = model.dayBias.direction
   const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
     let state = advanceRegime(previous, current, zones, bias)
     let count = 0
@@ -60,8 +66,8 @@ async function notifyMapping(
       state = { ...state, pending: undefined }
       count++
     }
-    // Kesimpulan searah + harga menyentuh zona searah → notif (butuh harga live).
-    const signal = quoteLive ? zoneTouchSignal(regime, zones, price, bias) : null
+    // Harga menyentuh area entry searah bias hari ini → notif (butuh harga live, tanpa news berdampak tinggi).
+    const signal = quoteLive && !model.news ? model.touch : null
     state = advanceTouch(state, signal, price, now, bias)
     if (state.pendingTouch) {
       const sent = await sendTelegram(formatTouchAlert(state.pendingTouch), chatId)
@@ -87,7 +93,7 @@ export async function GET(req: Request) {
   try {
     const feeds = { M5: fetchCandles('M5'), M15: fetchCandles('M15'), H1: fetchCandles('H1') }
     const quoteFeed = fetchQuote().catch(() => null)
-    const mappingCheck = notifyMapping(mappingChat, { M15: feeds.M15, M30: fetchCandles('M30'), H1: feeds.H1, H4: fetchCandles('H4'), D1: fetchCandles('D1') }, quoteFeed)
+    const mappingCheck = notifyMapping(mappingChat, { M5: feeds.M5, M15: feeds.M15, M30: fetchCandles('M30'), H1: feeds.H1, H4: fetchCandles('H4'), D1: fetchCandles('D1') }, quoteFeed)
       .catch((error: unknown) => ({ status: 'error', count: 0, error: error instanceof Error ? error.message : 'Mapping gagal diperiksa' }))
     const marketData = Promise.all([
       feeds.M5, feeds.M15, feeds.H1, quoteFeed,

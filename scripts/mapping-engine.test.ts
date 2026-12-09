@@ -147,7 +147,7 @@ test('notif sentuh zona: sekali per zona, butuh regime trending searah', async (
   assert.equal(zoneTouchSignal(up, far, 185), null, 'jauh dari zona → tidak ada notif')
   const first = advanceTouch({ version: 2 }, signal, 180.2, 1_000)
   assert.ok(first.pendingTouch)
-  assert.match(formatTouchAlert(first.pendingTouch!), /zona BUY/)
+  assert.match(formatTouchAlert(first.pendingTouch!), /area BUY/)
   const again = advanceTouch({ version: 2, touched: { [signal!.zone.id]: 1_000 } }, signal, 180.2, 60_000)
   assert.equal(again.pendingTouch, undefined, 'zona yang sama tidak dikirim ulang')
 })
@@ -177,6 +177,9 @@ test('panduan entry: candle penolakan, checklist, dan rencana R:R', async () => 
   assert.ok(guide.plan && guide.plan.stop < guide.plan.entryLow, 'stop di bawah zona demand')
   assert.ok(guide.plan!.targets[0].price > guide.plan!.entry && guide.plan!.targets[0].rr >= 0.8)
   assert.equal(entryGuide({ ...input, news: { title: 'CPI' } }).state, 'blocked')
+  assert.equal(guide.touch?.direction, 'bullish', 'harga di demand searah bias → pemicu notifikasi')
+  assert.equal(entryGuide({ ...input, news: { title: 'CPI' } }).touch, null, 'news → tidak ada notifikasi')
+  assert.equal(entryGuide({ ...input, price: 185 }).touch, null, 'jauh dari area → tidak ada notifikasi')
   assert.equal(entryGuide({ ...input, marketClosed: true }).state, 'idle')
 })
 

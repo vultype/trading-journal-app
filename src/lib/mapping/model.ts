@@ -5,7 +5,7 @@ import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from '.
 import { fomoRisk, type FomoResult } from './fomo'
 import { entryGuide, type EntryGuide } from './guide'
 import { regimeSeries, regimeVerdict, type RegimeResult, type RegimeVerdict } from './regime'
-import { marketSummary, zoneTouchSignal, type MarketSummary } from './summary'
+import { marketSummary, type MarketSummary } from './summary'
 import { clamp } from './core'
 import { alignment, dayBias, dominantBias, readTimeframe, type Bias, type DayBias, type TfRead } from './trend'
 import { detectZones, rankZones, zoneReaction, type MapZone, type RankedZone, type ZoneReaction } from './zones'
@@ -44,7 +44,7 @@ export type MappingModel = {
   /** Arah gabungan −100..+100: bias hari ini (50%) + kondisi M15 (30%) + M5/M1 (20%). */
   meter: number
   /** Kesimpulan searah + harga di zona searah (pemicu notifikasi Telegram). */
-  touch: ReturnType<typeof zoneTouchSignal>
+  touch: EntryGuide['touch']
   /** Panduan entry: checklist 7 langkah + rencana entry/stop/target. */
   guide: EntryGuide
 }
@@ -138,9 +138,8 @@ export function buildMappingModel(
       : regime.breakout ? (regime.breakout === 'up' ? 0.5 : -0.5) : 0
   const timing = (sign(byTf('M5')?.direction) + sign(byTf('M1')?.direction)) / 2
   const meter = Math.round(clamp((today.score / 6) * 50 + m15Part * 30 + timing * 20, -100, 100))
-  const touch = price ? zoneTouchSignal(regime, ranked, price, today.direction) : null
-  // Notifikasi sentuh zona hanya bila searah bias hari ini (atau bias netral).
-  const touchOk = touch && (today.direction === 'neutral' || today.direction === touch.direction) ? touch : null
 
+  // Notifikasi sentuh zona = harga di area entry versi panduan (sudah searah bias hari ini).
+  const touchOk = guide.touch
   return { guide, meter, touch: touchOk, dayBias: today, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }
