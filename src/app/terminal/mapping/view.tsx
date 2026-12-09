@@ -17,6 +17,7 @@ import { LevelsCard } from './levels-card'
 import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './sections'
 import { SummaryCard, WatchZonesCard } from './summary-card'
 import { TimeframeMatrix } from './tf-matrix'
+import { TerminalTabs } from './terminal-tabs'
 
 type ZoneScope = 'relevant' | 'all'
 const statusLabel = { fresh: 'Segar', tested: 'Sudah diuji', broken: 'Rusak' } as const
@@ -142,6 +143,7 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
             )}
           </div>
         </div>
+        <TerminalTabs active="mapping" isAdmin={isAdmin} />
       </header>
 
       <div className="mx-auto max-w-[1500px] space-y-4 px-4 py-4 sm:px-6 sm:py-6">

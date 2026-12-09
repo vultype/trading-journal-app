@@ -25,7 +25,7 @@ const DEMOS: { kind: DemoKind; label: string }[] = [
   { kind: 'regime', label: 'Regime berubah' },
 ]
 
-async function authed(path: string, init?: RequestInit) {
+export async function authed(path: string, init?: RequestInit) {
   const { data } = await createClient().auth.getSession()
   if (!data.session) throw new Error('Sesi login tidak tersedia')
   return fetch(path, { ...init, headers: { ...(init?.headers ?? {}), Authorization: `Bearer ${data.session.access_token}`, 'Content-Type': 'application/json' } })

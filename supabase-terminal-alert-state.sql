@@ -4,6 +4,7 @@
 -- Dipakai oleh src/lib/alert-state.ts:
 --   • terminal_alert_state  : state edge-trigger alert (regime M15, lock cron, AI terakhir)
 --   • terminal_predictions  : log kesimpulan + evaluasi 2 jam kemudian (kalibrasi akurasi)
+--   • terminal_setup_journal: jurnal setup sentuh zona (Entry/SL/TP + snapshot chart)
 -- Ditulis dengan SUPABASE_SERVICE_ROLE_KEY (bypass RLS). RLS diaktifkan TANPA
 -- policy untuk anon/authenticated, sehingga tabel tidak bisa dibaca/ditulis lewat
 -- anon key dari browser.
@@ -43,3 +44,23 @@ alter table public.terminal_predictions enable row level security;
 -- Cabut akses default dari role publik (service_role tetap bisa karena bypass RLS).
 revoke all on public.terminal_alert_state from anon, authenticated;
 revoke all on public.terminal_predictions from anon, authenticated;
+
+-- Jurnal setup otomatis (halaman /terminal/jurnal): satu baris per notif sentuh zona,
+-- dipantau sampai TP / SL. `data` = snapshot candle + rencana; `note` = catatan admin.
+create table if not exists public.terminal_setup_journal (
+  id text primary key,
+  created_at timestamptz not null default now(),
+  status text not null default 'running',
+  settled boolean not null default false,
+  data jsonb not null,
+  note text,
+  updated_at timestamptz not null default now()
+);
+
+create index if not exists terminal_setup_journal_open_idx
+  on public.terminal_setup_journal (created_at) where settled = false;
+create index if not exists terminal_setup_journal_created_idx
+  on public.terminal_setup_journal (created_at desc);
+
+alter table public.terminal_setup_journal enable row level security;
+revoke all on public.terminal_setup_journal from anon, authenticated;
