@@ -65,15 +65,6 @@ export function TimeframeMatrix({ model, bars }: { model: MappingModel; bars: Pa
   const agree = (read: TfRead | null) => !read || bias === 'neutral' || read.direction === 'neutral' ? null : read.direction === bias
   const aligned = rows.filter(row => agree(row.read) === true).length
   const against = rows.filter(row => agree(row.read) === false).length
-  const timing = (['M5', 'M1'] as const).map(tf => reads.find(read => read.tf === tf)?.direction ?? 'neutral')
-  const zoneDir = (['M30', 'M15'] as const).map(tf => reads.find(read => read.tf === tf)?.direction ?? 'neutral')
-
-  const reading = bias === 'neutral'
-    ? `Bias hari ini netral. M15/M30 ${zoneDir[1] === zoneDir[0] ? dirWord[zoneDir[1]].toLowerCase() : 'campur'}, M5/M1 ${timing[0] === timing[1] ? dirWord[timing[0]].toLowerCase() : 'campur'} — tanpa arah besar, ambil target pendek.`
-    : zoneDir.every(d => d === bias) && timing.every(d => d === bias) ? `Kompak ${bias} dari arah besar sampai timing — cari ${bias === 'bullish' ? 'buy' : 'sell'} saat pullback ke zona, jangan kejar.`
-      : zoneDir.some(d => d !== 'neutral' && d !== bias) ? `Zona (M15/M30) sedang melawan bias ${bias} — anggap koreksi. Setup utama menunggu; scalp tipis lawan arah boleh dengan target pendek.`
-        : timing.some(d => d !== 'neutral' && d !== bias) ? `M5/M1 sedang melawan bias ${bias} = pullback. Tunggu M5/M1 kembali ${bias} di area zona.`
-          : `Bias ${bias}, timeframe kecil belum tegas — tunggu M5/M1 ikut ${bias}.`
 
   return (
     <Panel title="Peta timeframe" icon={Radio} guide="timeframes"
@@ -100,7 +91,6 @@ export function TimeframeMatrix({ model, bars }: { model: MappingModel; bars: Pa
           })}
         </ol>
       </div>
-      <p className={`mt-3 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed ring-1 ring-inset ${TONE[bias].soft}`}>{reading}</p>
 
       <div className="mt-3 overflow-x-auto">
         <table className="w-full min-w-[620px] text-left text-xs">

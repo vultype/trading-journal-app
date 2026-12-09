@@ -50,12 +50,17 @@ export function AlertCenter({ now }: { now: number }) {
     }
   }, [])
 
-  useEffect(() => {
-    // Muat pertama setelah mount, lalu tiap 60 detik selama tab terlihat.
-    const first = setTimeout(() => void refresh(), 0)
-    const id = setInterval(() => { if (!document.hidden) void refresh() }, 60_000)
-    return () => { clearTimeout(first); clearInterval(id) }
+  // Selama halaman terbuka: cek sentuh zona di server tiap 60 detik (tanpa menunggu cron), lalu muat log.
+  const check = useCallback(async () => {
+    await authed('/api/admin/mapping-check', { method: 'POST' }).catch(() => null)
+    await refresh()
   }, [refresh])
+
+  useEffect(() => {
+    const first = setTimeout(() => void check(), 0)
+    const id = setInterval(() => { if (!document.hidden) void check() }, 60_000)
+    return () => { clearTimeout(first); clearInterval(id) }
+  }, [check])
 
   async function sendDemo(kind: DemoKind) {
     setSending(kind)
@@ -78,7 +83,7 @@ export function AlertCenter({ now }: { now: number }) {
 
   return (
     <Panel title="Notifikasi Telegram" icon={BellRing} guide="alerts"
-      info="Notifikasi dikirim cron tiap ±5 menit saat harga menyentuh area entry (setup utama searah bias, atau scalp tipis melawan bias) dan saat regime M15 berubah jadi trending. Satu notif per area per 4 jam; ditahan saat news berdampak tinggi. Tombol demo mengirim contoh dengan format yang sama (ditandai DEMO)."
+      info="Notif terkirim setiap harga menyentuh zona supply/demand (1× per zona per jam) dan saat regime M15 jadi trending. Dicek tiap menit selama halaman ini terbuka, dan oleh cron saat tertutup."
       right={
         <button type="button" onClick={() => void refresh()} disabled={loading} aria-label="Muat ulang log"
           className="grid size-8 place-items-center rounded-lg border border-white/10 text-white/60 transition-colors hover:bg-white/[0.06] hover:text-white disabled:opacity-50">
@@ -90,17 +95,16 @@ export function AlertCenter({ now }: { now: number }) {
           <div className={`rounded-xl px-3 py-2.5 ring-1 ring-inset ${cronHealthy ? 'bg-emerald-400/[0.07] ring-emerald-400/20' : 'bg-amber-400/[0.07] ring-amber-400/20'}`}>
             <p className={`flex items-center gap-1.5 text-xs font-semibold ${cronHealthy ? 'text-emerald-300' : 'text-amber-300'}`}>
               <span className={`size-2 rounded-full ${cronHealthy ? 'animate-pulse bg-emerald-400' : 'bg-amber-400'}`} aria-hidden="true" />
-              {last ? cronHealthy ? 'Cron aktif' : 'Cron tidak terdeteksi baru-baru ini' : 'Belum ada cek cron tercatat'}
+              {last ? cronHealthy ? 'Pemantauan aktif' : 'Tidak ada cek baru-baru ini' : 'Belum ada cek tercatat'}
             </p>
             <p className="mt-1 text-[11px] leading-relaxed text-white/60">
-              {last ? <>Cek terakhir {time.format(last.at)} WIB ({lastAge} mnt lalu) · {last.status}{last.detail ? ` · ${last.detail}` : ''}</>
-                : log?.error ? log.error : 'Pastikan cron eksternal memanggil /api/terminal/cron-alert dan tabel Supabase sudah dibuat (supabase-terminal-alert-state.sql).'}
+              {last ? <>{time.format(last.at)} WIB · {last.detail ?? last.status}</> : log?.error ?? 'Menunggu cek pertama…'}
             </p>
             {log && log.telegram === false && <p className="mt-1 text-[11px] text-red-300">TELEGRAM_BOT_TOKEN belum diset di server.</p>}
           </div>
 
           <div>
-            <p className="text-[11px] font-semibold text-white/60">Kirim demo ke Telegram</p>
+            <p className="text-[11px] font-semibold text-white/60">Tes kirim</p>
             <div className="mt-2 grid grid-cols-2 gap-2">
               {DEMOS.map(demo => (
                 <button key={demo.kind} type="button" disabled={sending !== null} onClick={() => void sendDemo(demo.kind)}
@@ -114,7 +118,7 @@ export function AlertCenter({ now }: { now: number }) {
         </div>
 
         <div className="min-w-0">
-          <p className="text-[11px] font-semibold text-white/60">Log notifikasi {log?.entries.length ? `(${log.entries.length} terakhir)` : ''}</p>
+          <p className="text-[11px] font-semibold text-white/60">Log</p>
           {log?.entries.length ? (
             <ul className="mt-2 max-h-80 space-y-1.5 overflow-y-auto pr-1">
               {log.entries.map((entry, i) => (
@@ -132,12 +136,12 @@ export function AlertCenter({ now }: { now: number }) {
                     </span>
                     <ChevronDown size={13} aria-hidden="true" className={`shrink-0 text-white/30 transition-transform ${open === i ? 'rotate-180' : ''}`} />
                   </button>
-                  {open === i && <pre className="mx-1 mt-1 whitespace-pre-wrap rounded-lg bg-black/30 px-3 py-2 font-sans text-[11px] leading-relaxed text-white/70">{entry.text}</pre>}
+                  {open === i && <pre className="mx-1 mt-1 whitespace-pre-wrap rounded-lg bg-black/30 px-3 py-2 font-mono text-[11px] leading-relaxed text-white/70">{entry.text.replace(/<[^>]+>/g, '')}</pre>}
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="mt-2 rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-xs text-white/45">{loading ? 'Memuat…' : 'Belum ada notifikasi tercatat. Coba kirim demo.'}</p>
+            <p className="mt-2 rounded-xl border border-dashed border-white/10 px-3 py-6 text-center text-xs text-white/45">{loading ? 'Memuat…' : 'Belum ada notifikasi.'}</p>
           )}
         </div>
       </div>

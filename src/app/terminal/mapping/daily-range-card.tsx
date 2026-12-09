@@ -85,7 +85,6 @@ export function DailyRangeCard({ d1, m15, price, now }: { d1: Bar[]; m15: Bar[];
                 <p className="text-lg font-semibold tabular-nums text-red-200">{toPips(data.roomUp)} <span className="text-xs font-normal">pips</span></p>
               </div>
             </div>
-            <p className="mt-3 text-xs leading-relaxed text-white/65">{v.text}</p>
           </div>
         </div>
 
@@ -108,7 +107,6 @@ export function DailyRangeCard({ d1, m15, price, now }: { d1: Bar[]; m15: Bar[];
                   style={{ height: `${Math.max(3, (day.range / maxRange) * 100)}%` }} />
               ))}
             </div>
-            <p className="mt-1 text-[10px] text-white/35">Hijau = hari naik, merah = hari turun, warna utama = hari ini.</p>
           </div>
 
           <div>

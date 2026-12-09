@@ -3,19 +3,17 @@
 // Kartu-kartu halaman Mapping. Gaya mengikuti panel Terminal Datalitiq:
 // latar #0b100e, border putih 7%, sudut 2xl, aksen emerald; warna hanya untuk
 // arti (hijau = bullish/demand, merah = bearish/supply, amber = peringatan).
-import { BookOpen, ChevronDown, Flame, Layers, Maximize2, Minimize2, Waves } from 'lucide-react'
-import { useMemo, type ReactNode } from 'react'
-import type { Bar } from '@/lib/mapping/core'
+import { BookOpen, ChevronDown, Flame, Layers, Waves } from 'lucide-react'
+import { type ReactNode } from 'react'
 import type { FomoSide } from '@/lib/mapping/fomo'
 import type { MappingModel } from '@/lib/mapping/model'
-import { regimeLabel, type RegimeState } from '@/lib/mapping/regime'
+import type { RegimeState } from '@/lib/mapping/regime'
 import type { RankedZone } from '@/lib/mapping/zones'
 import { usd } from '@/lib/mapping/words'
-import { STRENGTH_MEANING, strengthWhy } from '@/lib/mapping/zones'
-import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
+import { strengthWhy } from '@/lib/mapping/zones'
 import { GUIDES, type GuideKey } from './card-guides'
 
-import { fmt, PriceMarker, regimeTone, TONE, wib, zoneAway } from './shared'
+import { fmt, PriceMarker, TONE, wib, zoneAway } from './shared'
 
 export { fmt, wib, TONE } from './shared'
 
@@ -93,20 +91,9 @@ function StrengthDots({ label }: { label: RankedZone['strengthLabel'] }) {
 export function ZoneList({ model, selectedId, onSelect, now }: { model: MappingModel; selectedId: string | null; onSelect: (id: string | null) => void; now: number }) {
   const supply = model.ranked.filter(zone => zone.kind === 'supply').sort((a, b) => b.low - a.low)
   const demand = model.ranked.filter(zone => zone.kind === 'demand').sort((a, b) => b.high - a.high)
-  const { reaction } = model
-  const decided = reaction.held + reaction.broke
   return (
     <Panel id="mapping-zones" title="Zona terdekat" icon={Layers} className="flex flex-col" guide="zones"
       info="Supply (merah) = area di atas harga tempat seller pernah mendorong turun → calon area sell. Demand (hijau) = area di bawah harga tempat buyer pernah mendorong naik → calon area buy. Dicari di M15 & M30; entry tetap dikonfirmasi di M1/M5.">
-      <details className="group mb-3 rounded-xl border border-white/[0.06] bg-white/[0.02] text-[11px]">
-        <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 px-3 font-semibold text-white/65 hover:text-white [&::-webkit-details-marker]:hidden">
-          Cara baca Kuat / Sedang / Lemah <ChevronDown size={13} aria-hidden="true" className="transition-transform group-open:rotate-180" />
-        </summary>
-        <ul className="space-y-1.5 border-t border-white/[0.06] px-3 py-2.5 text-white/60">
-          {(['Kuat', 'Sedang', 'Lemah'] as const).map(label => <li key={label} className="flex items-start gap-2"><span className="w-20 shrink-0"><StrengthDots label={label} /></span>{STRENGTH_MEANING[label]}</li>)}
-          <li className="pt-1 text-white/45">Dinilai dari: belum/sudah disentuh, seberapa kencang harga meninggalkan zona, tebal zona, dan umur.</li>
-        </ul>
-      </details>
       <div className="space-y-1.5">
         <p className="text-[10px] font-semibold uppercase tracking-wider text-red-300/70">Supply · calon area sell</p>
         {supply.length ? supply.map(zone => <ZoneRow key={zone.id} zone={zone} active={zone.id === selectedId} onSelect={onSelect} now={now} />)
@@ -115,15 +102,6 @@ export function ZoneList({ model, selectedId, onSelect, now }: { model: MappingM
         <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-300/70">Demand · calon area buy</p>
         {demand.length ? demand.map(zone => <ZoneRow key={zone.id} zone={zone} active={zone.id === selectedId} onSelect={onSelect} now={now} />)
           : <p className="rounded-lg border border-dashed border-white/10 px-3 py-2 text-xs text-white/45">Belum ada demand aktif di bawah harga.</p>}
-      </div>
-      <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-[11px] leading-relaxed text-white/55">
-        <p className="font-semibold text-white/75">Seberapa bisa diandalkan?</p>
-        <p className="mt-1">
-          {decided >= 5
-            ? <>Dari data yang dimuat, sentuhan pertama zona memantul cukup jauh sebelum tembus pada <b className="text-white/80">{Math.round(reaction.held / decided * 100)}%</b> kasus ({decided} sampel). </>
-            : 'Sampel sentuhan zona di data yang dimuat masih sedikit. '}
-          Zona adalah <b className="text-white/80">area untuk menunggu reaksi</b>, bukan sinyal entry otomatis.
-        </p>
       </div>
     </Panel>
   )
@@ -155,89 +133,84 @@ function ZoneRow({ zone, active, onSelect, now }: { zone: RankedZone; active: bo
 }
 
 // ───────────────────────── Regime ─────────────────────────
-const NO_ZONES: ZoneInput[] = []
-const RANGE_LAYERS: ChartLayers = { zones: false, ema: true, vwap: false, levels: false, range: true, plan: false }
-const noop = () => {}
-
-export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggleExpand }: { model: MappingModel; m15: Bar[]; onShowRange?: () => void; expanded?: boolean; onToggleExpand?: () => void }) {
-  const { regime, verdict, price } = model
-  const tone = regimeTone(regime?.state)
+export function RegimeCard({ model, onShowRange }: { model: MappingModel; onShowRange?: () => void }) {
+  const { regime, price } = model
   const range = regime?.range ?? null
   const showRange = !!range && !!regime && (regime.state === 'sideways' || regime.potentialSideways || regime.previous === 'sideways')
-  const rangeLevels = useMemo<ChartLevel[]>(() => range ? [
-    { price: range.high, title: 'Range atas', color: 'rgba(125,211,252,0.9)', dashed: true, group: 'range' },
-    { price: (range.high + range.low) / 2, title: 'Tengah', color: 'rgba(255,255,255,0.3)', group: 'range' },
-    { price: range.low, title: 'Range bawah', color: 'rgba(125,211,252,0.9)', dashed: true, group: 'range' },
-  ] : [], [range])
   const position = range && price !== null ? Math.round(((price - range.low) / Math.max(range.high - range.low, 0.01)) * 100) : null
-  const positionText = position === null ? '—' : position > 100 ? 'Di atas range' : position < 0 ? 'Di bawah range' : position >= 75 ? `Dekat atas (${position}%)` : position <= 25 ? `Dekat bawah (${position}%)` : `Tengah range (${position}%)`
-  const verdictTone = verdict ? TONE[verdict.tone] : TONE.neutral
   return (
-    <Panel id="mapping-regime" title="Regime market M15" icon={Waves} guide="regime"
-      info="Replay candle M15 tertutup dengan histeresis: status baru butuh 3 candle berturut-turut. Uji ulang: rata-rata 1–4 perubahan per hari. Regime menggambarkan kondisi sekarang, bukan ramalan arah berikutnya — pakai untuk memilih cara trading (ikut tren / main range / tunggu)."
-      right={regime && <span className="text-[11px] tabular-nums text-white/45">Tutup {wib(regime.closedAt)}</span>}>
+    <Panel id="mapping-regime" title="Regime M15" icon={Waves} guide="regime"
+      right={regime && <span className="text-[11px] tabular-nums text-white/45">{wib(regime.closedAt)}</span>}>
       {regime ? (
         <>
-          {verdict && (
-            <div className={`mb-4 rounded-xl px-3.5 py-3 ring-1 ring-inset ${verdictTone.soft}`}>
-              <p role="status" className="text-[15px] font-semibold leading-snug">{verdict.title}</p>
-              <p className="mt-1 text-xs leading-relaxed text-white/70">{verdict.advice}</p>
-            </div>
-          )}
-          <div className="flex flex-wrap items-end justify-between gap-3">
-            <div>
-              <p className={`text-2xl font-semibold ${tone.text}`}>{regimeLabel[regime.state]}{regime.potentialSideways ? <span className="ml-2 align-middle text-xs font-medium text-sky-300">→ potensi sideways</span> : null}</p>
-              <p className="mt-0.5 text-xs text-white/50">Sejak {wib(regime.since + 900_000)}{regime.previous ? ` · sebelumnya ${regimeLabel[regime.previous].toLowerCase()}` : ''} · kekuatan tren {regime.strength}</p>
-            </div>
-            <div className="w-36">
-              <div className="flex justify-between text-[11px] text-white/45"><span>Keyakinan</span><span className="tabular-nums text-white/70">{regime.confidence}%</span></div>
-              <div className="mt-1 h-1.5 rounded-full bg-white/[0.08]"><div className={`h-full rounded-full ${tone.bar}`} style={{ width: `${regime.confidence}%` }} /></div>
-              <div className="mt-2 flex justify-between text-[11px] text-white/45"><span>Aktivitas</span><span className={`tabular-nums ${regime.activity < 0.7 ? 'text-amber-300' : 'text-white/70'}`}>{Math.round(regime.activity * 100)}%</span></div>
-            </div>
-          </div>
-          <RegimeTimeline regime={regime} />
+          <RegimeMeter regime={regime} />
           {showRange && range && (
-            <div className="mt-4 overflow-hidden rounded-xl border border-sky-400/20 bg-sky-400/[0.04]">
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
-                <span className="text-sky-200">Range sideways 3 jam terakhir <b className="tabular-nums">{fmt(range.low)} – {fmt(range.high)}</b></span>
-                <span className="flex gap-1">
-                  {onToggleExpand && (
-                    <button type="button" onClick={onToggleExpand} aria-pressed={expanded}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold text-sky-200 hover:bg-sky-400/10">
-                      {expanded ? <Minimize2 size={12} aria-hidden="true" /> : <Maximize2 size={12} aria-hidden="true" />}{expanded ? 'Perkecil' : 'Perbesar'}
-                    </button>
-                  )}
-                  {onShowRange && <button type="button" onClick={onShowRange} className="rounded-md px-2 py-1 font-semibold text-sky-200 hover:bg-sky-400/10">Tampilkan di chart zona</button>}
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-px border-y border-sky-400/10 bg-sky-400/10 text-xs sm:grid-cols-4">
-                <RangeStat label="Batas atas" value={fmt(range.high)} sub={regime.rangeStats ? `disentuh ${regime.rangeStats.touchesTop}×` : undefined} />
-                <RangeStat label="Batas bawah" value={fmt(range.low)} sub={regime.rangeStats ? `disentuh ${regime.rangeStats.touchesBottom}×` : undefined} />
-                <RangeStat label="Lebar range" value={usd(range.high - range.low)} sub="tinggi – rendah range" />
-                <RangeStat label="Posisi harga" value={positionText} />
-              </div>
-              {m15.length > 0 && (
-                <MappingChart size={expanded ? 'wide' : 'compact'} tf="M15" bars={m15} zones={NO_ZONES} levels={rangeLevels} layers={RANGE_LAYERS} selectedId={null} onSelect={noop}
-                  rangeBox={{ low: range.low, high: range.high, start: regime.closedAt - 12 * 900_000 }} />
-              )}
-              <p className="px-3 py-2 text-[11px] leading-relaxed text-white/45">Range = harga tertinggi & terendah 3 jam terakhir (12 candle M15). “Disentuh” = jumlah candle yang mendekati batas. Breakout baru sah bila candle M15 close di luar range lalu retest bertahan.</p>
+            <div className="mt-4 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-xl border border-sky-400/20 bg-sky-400/[0.04] px-3 py-2.5 text-xs tabular-nums">
+              <span className="text-sky-200">Range <b>{fmt(range.low)} – {fmt(range.high)}</b></span>
+              <span className="text-white/55">{usd(range.high - range.low)}{position !== null ? ` · posisi ${Math.max(0, Math.min(100, position))}%` : ''}</span>
+              {onShowRange && <button type="button" onClick={onShowRange} className="rounded-md px-2 py-1 font-semibold text-sky-200 hover:bg-sky-400/10">Lihat di chart</button>}
             </div>
           )}
-          <ul className="mt-4 grid gap-1.5 text-xs text-white/60 sm:grid-cols-2">
-            {regime.reasons.map(reason => <li key={reason} className="rounded-lg bg-white/[0.025] px-2.5 py-1.5">{reason}</li>)}
-          </ul>
         </>
-      ) : <p className="text-sm text-white/50">Butuh minimal 40 candle M15 tertutup.</p>}
+      ) : <p className="text-sm text-white/50">Menunggu 40 candle M15.</p>}
     </Panel>
   )
 }
 
-function RangeStat({ label, value, sub }: { label: string; value: string; sub?: string }) {
+// Meter regime: kiri = bullish, tengah = sideways, kanan = bearish. Jarak dari tengah = kekuatan tren.
+type Lane = 'bullish' | 'trans-up' | 'sideways' | 'trans-down' | 'bearish'
+const LANE_LABEL: Record<Lane, string> = { bullish: 'Bullish', 'trans-up': 'Transisi bullish', sideways: 'Sideways', 'trans-down': 'Transisi bearish', bearish: 'Bearish' }
+const LANE_TEXT: Record<Lane, string> = { bullish: 'text-emerald-300', 'trans-up': 'text-emerald-200/80', sideways: 'text-amber-300', 'trans-down': 'text-red-200/80', bearish: 'text-red-300' }
+const durText = (ms: number) => { const m = Math.round(ms / 60_000); return m < 60 ? `${m} m` : `${Math.floor(m / 60)} j${m % 60 ? ` ${m % 60} m` : ''}` }
+
+/** Posisi 0–100 di meter. Pita: 0–20 bullish · 20–40 transisi · 40–60 sideways · 60–80 transisi · 80–100 bearish. */
+function meterPos(state: RegimeState, strength: number, slope = 0) {
+  let off = strength < 35 ? (strength / 35) * 10 : strength < 60 ? 10 + ((strength - 35) / 25) * 20 : 30 + (Math.min(strength, 100) - 60) / 40 * 20
+  if (state === 'bullish' || state === 'bearish') off = Math.max(off, 31)
+  else if (state === 'sideways') off = Math.min(off, 9)
+  else off = Math.max(10.5, Math.min(off, 29.5))
+  const up = state === 'bullish' || (state !== 'bearish' && slope >= 0)
+  return 50 + (up ? -off : off)
+}
+const laneAt = (pos: number): Lane => pos < 20 ? 'bullish' : pos < 40 ? 'trans-up' : pos <= 60 ? 'sideways' : pos <= 80 ? 'trans-down' : 'bearish'
+
+function RegimeMeter({ regime }: { regime: NonNullable<MappingModel['regime']> }) {
+  const points = regime.history.slice(-12)
+  const trail = points.map(p => meterPos(p.state, p.strength, p.slope))
+  const pos = trail.at(-1) ?? 50
+  const lane = laneAt(pos)
+  const sinceIdx = (() => { let i = trail.length - 1; while (i > 0 && laneAt(trail[i - 1]) === lane) i--; return i })()
+  const since = points[sinceIdx]?.t ?? regime.since
+  const end = (points.at(-1)?.t ?? regime.closedAt) + 900_000
+  const prev = trail.length > 4 ? trail[trail.length - 5] : pos
+  const drift = pos - prev
   return (
-    <div className="bg-[#0b100e] px-3 py-2">
-      <p className="text-[10px] text-white/45">{label}</p>
-      <p className="mt-0.5 font-semibold tabular-nums text-white/90">{value}</p>
-      {sub && <p className="text-[10px] tabular-nums text-white/45">{sub}</p>}
+    <div>
+      <div className="flex items-end justify-between gap-3">
+        <div>
+          <p className={`text-2xl font-semibold ${LANE_TEXT[lane]}`}>{LANE_LABEL[lane]}</p>
+          <p className="mt-0.5 text-xs tabular-nums text-white/50">sejak {wib(since)} · {durText(end - since)}</p>
+        </div>
+        <div className="text-right">
+          <p className="text-[11px] text-white/45">Kekuatan</p>
+          <p className="text-lg font-semibold tabular-nums text-white/85">{regime.strength}</p>
+        </div>
+      </div>
+      <div className="relative mt-5 h-2.5 rounded-full bg-gradient-to-r from-emerald-500/80 via-amber-400/80 to-red-500/80" role="meter"
+        aria-label={`Regime M15: ${LANE_LABEL[lane]}`} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(pos)}>
+        {[20, 40, 60, 80].map(x => <span key={x} aria-hidden="true" className="absolute inset-y-0 w-px bg-[#0b100e]/70" style={{ left: `${x}%` }} />)}
+        {trail.slice(0, -1).map((x, i) => (
+          <span key={points[i].t} aria-hidden="true" className="absolute top-1/2 size-1.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white"
+            style={{ left: `${x}%`, opacity: 0.15 + (i / trail.length) * 0.45 }} />
+        ))}
+        <span className="absolute top-1/2 size-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-[#0b100e] bg-white shadow transition-[left] duration-500" style={{ left: `${pos}%` }} />
+      </div>
+      <div className="mt-2 grid grid-cols-5 text-center text-[10px] text-white/40">
+        <span className="text-left">Bullish</span><span>Transisi</span><span>Sideways</span><span>Transisi</span><span className="text-right">Bearish</span>
+      </div>
+      <p className="mt-3 text-[11px] text-white/45">
+        Titik samar = 3 jam terakhir · {Math.abs(drift) < 3 ? 'stabil' : drift < 0 ? 'bergeser ke bullish' : 'bergeser ke bearish'}
+      </p>
     </div>
   )
 }
@@ -254,7 +227,6 @@ export function FomoCard({ model }: { model: MappingModel }) {
           <FomoColumn title="Kalau SELL sekarang" side={fomo.sell} buy={false} />
         </div>
       ) : <p className="text-sm text-white/50">Menunggu harga dan candle M5/M15.</p>}
-      {fomo && <p className="mt-3 text-[11px] text-white/40">Rata-rata 20 candle M15 {fmt(fomo.ema20)}{fomo.vwap !== null ? ` · harga rata-rata hari ini (VWAP) ${fmt(fomo.vwap)}` : ''} · gerak normal 1 candle M15 ≈ {usd(fomo.atr)}</p>}
     </Panel>
   )
 }
@@ -304,107 +276,5 @@ export function StatusDot({ state }: { state: 'live' | 'delayed' | 'closed' | 'e
       </span>
       {label}
     </span>
-  )
-}
-
-// ───────────────────────── Riwayat regime: bar horizontal per jalur status ─────────────────────────
-type Lane = 'bullish' | 'trans-up' | 'trans-flat' | 'sideways' | 'trans-down' | 'bearish'
-const LANES: { key: Lane; label: string; bar: string; text: string }[] = [
-  { key: 'bullish', label: 'Bullish', bar: 'bg-emerald-400', text: 'text-emerald-300' },
-  { key: 'trans-up', label: 'Transisi bullish', bar: 'bg-emerald-400/40', text: 'text-emerald-200/80' },
-  { key: 'trans-flat', label: 'Transisi netral', bar: 'bg-white/30', text: 'text-white/60' },
-  { key: 'sideways', label: 'Sideways', bar: 'bg-amber-400', text: 'text-amber-300' },
-  { key: 'trans-down', label: 'Transisi bearish', bar: 'bg-red-400/40', text: 'text-red-200/80' },
-  { key: 'bearish', label: 'Bearish', bar: 'bg-red-400', text: 'text-red-300' },
-]
-const LANE_META = Object.fromEntries(LANES.map(lane => [lane.key, lane])) as Record<Lane, (typeof LANES)[number]>
-const STEP = 900_000
-const durText = (ms: number) => { const m = Math.round(ms / 60_000); return m < 60 ? `${m} m` : `${Math.floor(m / 60)} j${m % 60 ? ` ${m % 60} m` : ''}` }
-
-function laneOf(state: RegimeState, slope = 0): Lane {
-  if (state !== 'transition') return state
-  return slope >= 0.15 ? 'trans-up' : slope <= -0.15 ? 'trans-down' : 'trans-flat'
-}
-
-function RegimeTimeline({ regime }: { regime: NonNullable<MappingModel['regime']> }) {
-  const points = regime.history.slice(-48)
-  if (points.length < 2) return null
-  const n = points.length
-  const start = points[0].t
-  const end = points[n - 1].t + STEP
-  const span = end - start
-  // Segmen = candle berurutan di jalur yang sama; segmen transisi 1 candle digabung ke sebelumnya agar tidak berkedip.
-  const segs: { lane: Lane; start: number; end: number; strength: number[] }[] = []
-  for (const p of points) {
-    const lane = laneOf(p.state, p.slope)
-    const last = segs.at(-1)
-    if (last && last.lane === lane) { last.end = p.t + STEP; last.strength.push(p.strength) }
-    else segs.push({ lane, start: p.t, end: p.t + STEP, strength: [p.strength] })
-  }
-  for (let i = segs.length - 2; i >= 1; i--) {
-    const seg = segs[i]
-    if (seg.end - seg.start <= STEP && seg.lane.startsWith('trans') && segs[i - 1].lane.startsWith('trans')) {
-      segs[i - 1].end = seg.end; segs[i - 1].strength.push(...seg.strength); segs.splice(i, 1)
-    }
-  }
-  for (let i = segs.length - 1; i >= 1; i--) if (segs[i].lane === segs[i - 1].lane) { segs[i - 1].end = segs[i].end; segs[i - 1].strength.push(...segs[i].strength); segs.splice(i, 1) }
-
-  const totals = Object.fromEntries(LANES.map(l => [l.key, 0])) as Record<Lane, number>
-  segs.forEach(seg => { totals[seg.lane] += seg.end - seg.start })
-  const current = segs[segs.length - 1]
-  const cur = LANE_META[current.lane]
-  const now = points[n - 1].strength
-  const trend = now - points[Math.max(0, n - 5)].strength
-  const ticks = [0, 0.5, 1].map(f => start + f * span)
-  const read = current.lane === 'bullish' || current.lane === 'bearish'
-    ? now >= 60 ? 'Tren kuat — ikut arah saat pullback ke zona.' : now >= 45 ? 'Tren masih berlaku tapi melemah — target lebih pendek.' : 'Tren hampir habis — waspada berubah jadi transisi.'
-    : current.lane === 'sideways' ? 'Main di tepi range: buy dekat batas bawah, sell dekat batas atas.'
-      : current.lane === 'trans-up' ? `Condong naik tapi belum trending (perlu kekuatan ≥ 60, sekarang ${now}). Utamakan buy di demand, jangan kejar.`
-        : current.lane === 'trans-down' ? `Condong turun tapi belum trending (perlu kekuatan ≥ 60, sekarang ${now}). Utamakan sell di supply, jangan kejar.`
-          : 'Tanpa arah jelas — tunggu, atau scalp tipis di tepi zona.'
-  return (
-    <div className="mt-4">
-      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5`}>
-        <div>
-          <p className="text-[11px] text-white/45">Sekarang</p>
-          <p className={`text-sm font-semibold ${cur.text}`}>{cur.label} <span className="font-normal text-white/50">· sejak {wib(current.start)} ({durText(current.end - current.start)})</span></p>
-        </div>
-        <div className="text-right">
-          <p className="text-[11px] text-white/45">Kekuatan tren</p>
-          <p className="text-sm font-semibold tabular-nums text-white/85">{now}<span className={`ml-1.5 text-[11px] ${trend > 3 ? 'text-emerald-300' : trend < -3 ? 'text-red-300' : 'text-white/45'}`}>{trend > 3 ? '▲' : trend < -3 ? '▼' : '→'} {trend >= 0 ? '+' : ''}{trend}/1 j</span></p>
-        </div>
-        <p className="w-full text-xs leading-relaxed text-white/65">{read}</p>
-      </div>
-
-      <p className="mt-3 text-[11px] font-semibold text-white/60">Riwayat status · 12 jam terakhir (48 candle M15)</p>
-      <div className="mt-2 space-y-1" role="img" aria-label={`Riwayat regime M15. Sekarang ${cur.label}.`}>
-        {LANES.map(lane => (
-          <div key={lane.key} className="grid grid-cols-[96px_minmax(0,1fr)_52px] items-center gap-2">
-            <span className={`truncate text-[11px] font-medium ${totals[lane.key] ? lane.text : 'text-white/25'}`}>{lane.label}</span>
-            <div className="relative h-5 rounded bg-white/[0.035]">
-              {[0.25, 0.5, 0.75].map(f => <span key={f} aria-hidden="true" className="absolute inset-y-0 w-px bg-white/[0.05]" style={{ left: `${f * 100}%` }} />)}
-              {segs.filter(seg => seg.lane === lane.key).map(seg => {
-                const avg = Math.round(seg.strength.reduce((a, b) => a + b, 0) / seg.strength.length)
-                const isCur = seg === current
-                return (
-                  <span key={seg.start} title={`${lane.label} · ${wib(seg.start)}–${wib(seg.end)} (${durText(seg.end - seg.start)}) · kekuatan rata-rata ${avg}`}
-                    className={`absolute inset-y-0.5 rounded-[3px] ${lane.bar} ${isCur ? 'ring-2 ring-white/70' : ''}`}
-                    style={{ left: `${((seg.start - start) / span) * 100}%`, width: `max(3px, ${((seg.end - seg.start) / span) * 100}%)` }} />
-                )
-              })}
-            </div>
-            <span className="whitespace-nowrap text-right text-[10px] tabular-nums text-white/45">{totals[lane.key] ? durText(totals[lane.key]) : '—'}</span>
-          </div>
-        ))}
-        <div className="grid grid-cols-[96px_minmax(0,1fr)_52px] gap-2">
-          <span />
-          <div className="relative h-4 text-[10px] tabular-nums text-white/35">
-            {ticks.map((t, i) => <span key={t} className={`absolute top-0.5 whitespace-nowrap ${i === 0 ? '' : i === ticks.length - 1 ? '-translate-x-full' : '-translate-x-1/2'}`} style={{ left: `${(i / (ticks.length - 1)) * 100}%` }}>{wib(t)}</span>)}
-          </div>
-          <span className="text-right text-[10px] text-white/30">total</span>
-        </div>
-      </div>
-      <p className="mt-1 text-[10px] leading-relaxed text-white/40">Bar = lamanya tiap status (geser ke kanan = makin baru, garis putih = sekarang). Transisi bullish/bearish = belum trending tapi rata-rata 20 candle condong naik/turun. Arahkan kursor ke bar untuk jam & kekuatan.</p>
-    </div>
   )
 }

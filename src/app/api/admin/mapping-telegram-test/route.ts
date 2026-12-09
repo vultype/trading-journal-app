@@ -48,14 +48,14 @@ export async function POST(request: Request) {
   const risk = Math.abs(price - stop)
   const sign = buy ? 1 : -1
   const message = kind === 'regime'
-    ? formatMappingAlert({ from: 'sideways', to: 'bullish', at: now, bias: 'bullish', zone: `Zona pantau: Demand M15 ${low.toFixed(2)}–${high.toFixed(2)}\nJarak ke zona: 0 pips` })
+    ? formatMappingAlert({ from: 'sideways', to: 'bullish', at: now, bias: 'bullish', zone: `Demand M15 ${low.toFixed(2)} – ${high.toFixed(2)} · 0 pips` })
     : formatTouchAlert({
       direction: buy ? 'bullish' : 'bearish', zoneId: 'demo', label: buy ? 'Demand M15' : 'Supply M30', low, high, distal: buy ? low : high,
       price, at: now, bias: kind === 'scalp' ? 'bullish' : buy ? 'bullish' : 'bearish', counter: kind === 'scalp',
-      title: kind === 'scalp' ? 'Scalp melawan bias · SELL di Supply M30' : buy ? 'Bias hari ini bullish · M15 trending bullish → cari buy' : 'Bias hari ini bearish · M15 trending bearish → cari sell',
+      title: buy ? 'BUY · Demand M15' : 'SELL · Supply M30', strength: 'Kuat',
       plan: { entry: price, stop, targets: kind === 'scalp' ? [price + sign * risk] : [price + sign * risk * 1.5, price + sign * risk * 2.5] },
     })
-  const text = `🧪 DEMO — bukan sinyal pasar\n${message}`
+  const text = `🧪 <i>DEMO — bukan sinyal pasar</i>\n\n${message}`
   const result = await sendTelegram(text, chat)
   const titles: Record<DemoKind, string> = { buy: 'Demo · sentuh area BUY', sell: 'Demo · sentuh area SELL', scalp: 'Demo · scalp melawan bias', regime: 'Demo · regime M15 berubah' }
   await recordAlertLog([{ at: now, kind: 'demo', title: titles[kind], text, ok: result.ok, ...(result.ok ? {} : { error: result.error }) }])

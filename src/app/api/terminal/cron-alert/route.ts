@@ -1,14 +1,11 @@
 import { NextResponse } from 'next/server'
 import { fetchCandles, fetchQuote } from '@/lib/terminal-market-data'
-import { advanceRegime, advanceTouch, formatMappingAlert, formatTouchAlert } from '@/lib/mapping-alert-flow'
-import { buildMappingModel } from '@/lib/mapping/model'
-import { GET as getCalendar } from '@/app/api/terminal/calendar/route'
-import { barsFresh, closedBars, type Bar, type MapTF } from '@/lib/mapping/core'
+import { type Bar } from '@/lib/mapping/core'
+import { notifyMapping } from '@/lib/mapping-notify'
 import { GET as getCrossAsset } from '@/app/api/terminal/crossasset/route'
 import { fetchMacro, type MacroPoint } from '@/lib/fred'
 import { computeTF, riskOnScore, scores, regimeOf, efficiencyRatio, usMarketOpen, type TF, type TFData, type CrossQuote } from '@/lib/terminal-signal'
-import { sendTelegram } from '@/lib/telegram'
-import { alertStateConfigured, logPrediction, evaluateDuePredictions, recordAlertLog, withZoneTouchState, type AlertLogEntry } from '@/lib/alert-state'
+import { alertStateConfigured, logPrediction, evaluateDuePredictions } from '@/lib/alert-state'
 
 export const dynamic = 'force-dynamic'
 export const maxDuration = 30
@@ -28,63 +25,6 @@ function computeFrames(m5: Candle[], m15: Candle[], h1: Candle[], now: number): 
     M15: computeTF(toCandles(m15), 900_000, now),
     H1: computeTF(toCandles(h1), 3_600_000, now),
   }
-}
-
-async function notifyMapping(
-  chatId: string,
-  sources: Partial<Record<MapTF, Promise<Candle[]>>>,
-  quoteSource: Promise<Awaited<ReturnType<typeof fetchQuote>> | null>,
-) {
-  const frames = ['M5', 'M15', 'M30', 'H1', 'H4', 'D1'] as const
-  const [quote, calendar, ...loaded] = await Promise.all([
-    quoteSource,
-    getCalendar().then(r => (r.ok ? r.json() : [])).catch(() => []),
-    ...frames.map(tf => sources[tf]?.catch((): Candle[] => []) ?? Promise.resolve<Candle[]>([])),
-  ])
-  const now = Date.now()
-  if (quote?.marketState === 'closed') return { status: 'market_closed', count: 0 }
-  const closed = Object.fromEntries(frames.map((tf, i) => [tf, closedBars(loaded[i], tf, now)])) as Record<(typeof frames)[number], Candle[]>
-  // Engine yang sama dengan halaman Mapping & dashboard (src/lib/mapping): bias hari ini → M15 → timing.
-  const events = Array.isArray(calendar) ? calendar.filter((e: { time?: number; title?: unknown }) => Number.isFinite(e?.time) && typeof e?.title === 'string') : []
-  const model = buildMappingModel(
-    Object.fromEntries(frames.map((tf, i) => [tf, loaded[i]])) as Partial<Record<MapTF, Candle[]>>,
-    quote ? { price: quote.price, timestamp: quote.timestamp ?? null, marketState: quote.marketState ?? null, spread: quote.spread ?? null } : null,
-    events, now,
-  )
-  const regime = model.regime
-  const current = barsFresh(closed.M15, 'M15', now) && regime ? { status: regime.state, closedAt: regime.closedAt } : null
-  const price = model.price ?? 0
-  const zones = current ? model.ranked : []
-  const quoteLive = !!quote?.timestamp && now - quote.timestamp < 120_000
-  const bias = model.dayBias.direction
-  const log: AlertLogEntry[] = []
-  const result = await withZoneTouchState<{ status: string; count: number; error?: string }>(async previous => {
-    let state = advanceRegime(previous, current, zones, bias)
-    let count = 0
-    if (current && state.pending?.at === current.closedAt) {
-      const text = formatMappingAlert(state.pending)
-      const sent = await sendTelegram(text, chatId)
-      log.push({ at: now, kind: 'regime', title: `Regime M15 → ${state.pending.to}`, text, ok: sent.ok, ...(sent.ok ? {} : { error: sent.error }) })
-      if (!sent.ok) return { state, result: { status: 'error', count, error: sent.error } }
-      state = { ...state, pending: undefined }
-      count++
-    }
-    // Harga menyentuh area entry (setup utama searah bias, atau scalp tipis melawan bias) → notif.
-    const signal = quoteLive && !model.news ? model.touch : null
-    state = advanceTouch(state, signal, price, now, bias)
-    if (state.pendingTouch) {
-      const text = formatTouchAlert(state.pendingTouch)
-      const sent = await sendTelegram(text, chatId)
-      log.push({ at: now, kind: state.pendingTouch.counter || state.pendingTouch.zoneId.startsWith('scalp:') ? 'scalp' : 'touch', title: state.pendingTouch.title, text, ok: sent.ok, ...(sent.ok ? {} : { error: sent.error }) })
-      if (!sent.ok) return { state: { ...state, pendingTouch: undefined }, result: { status: 'error', count, error: sent.error } }
-      state = { ...state, touched: { ...state.touched, [state.pendingTouch.zoneId]: now }, pendingTouch: undefined }
-      count++
-    }
-    return { state, result: { status: current ? 'checked' : 'stale', count } }
-  })
-  const detail = !quoteLive ? 'harga belum live' : model.news ? `news: ${model.news.title}` : model.touch ? `di area: ${model.touch.zone.label}` : model.guide.headline
-  await recordAlertLog(log, { at: now, status: result?.status ?? 'already_running', detail })
-  return result ?? { status: 'already_running', count: 0 }
 }
 
 export async function GET(req: Request) {

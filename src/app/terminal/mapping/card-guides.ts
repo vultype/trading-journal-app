@@ -95,17 +95,16 @@ export const GUIDES = {
     ],
   },
   regime: {
-    what: 'Kondisi market M15: bullish, bearish, sideways, atau transisi (condong naik / turun / netral).',
+    what: 'Kondisi market M15 dalam satu meter: kiri bullish, tengah sideways, kanan bearish.',
     read: [
-      'Tiap baris = satu status. Bar horizontal = kapan dan berapa lama status itu terjadi; kanan = paling baru.',
-      'Bar bergaris putih = status sekarang. Angka kanan = total lama status itu dalam 12 jam.',
-      'Transisi bullish/bearish = belum trending, tapi rata-rata 20 candle condong naik/turun.',
-      'Kekuatan tren: ≥ 60 masuk trending, < 45 tren melemah, < 35 sideways.',
+      'Titik putih = posisi sekarang. Makin jauh dari tengah = tren makin kuat.',
+      'Titik samar = jejak 3 jam terakhir: arah gesernya menunjukkan ke mana market bergerak.',
+      'Pita: Bullish · Transisi · Sideways · Transisi · Bearish.',
     ],
     use: [
-      'Bullish/Bearish → ikut tren saat pullback. Sideways → main di tepi range.',
-      'Transisi bullish → utamakan buy di demand; transisi bearish → utamakan sell di supply. Jangan kejar.',
-      'Bar sering pindah baris = market tidak stabil: kecilkan lot atau tunggu.',
+      'Bullish/Bearish → ikut tren saat pullback ke zona.',
+      'Transisi → utamakan arah condongnya, jangan kejar.',
+      'Sideways → main di tepi range (kotak biru di chart).',
     ],
   },
   fomo: {
@@ -133,9 +132,9 @@ export const GUIDES = {
     ],
   },
   alerts: {
-    what: 'Status dan log notifikasi Telegram, plus tombol kirim demo.',
+    what: 'Notif Telegram: dikirim setiap harga menyentuh zona supply/demand (1× per zona per jam).',
     read: [
-      'Status cron: hijau = cron memanggil dalam 12 menit terakhir.',
+      'Status hijau = pengecekan berjalan (tiap menit selama halaman terbuka, atau oleh cron).',
       'Log: centang = terkirim, silang = gagal (klik untuk isi pesan & error).',
     ],
     use: [

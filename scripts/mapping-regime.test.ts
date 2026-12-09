@@ -19,8 +19,8 @@ for (const from of ['sideways','transition'] as const) for (const to of ['bullis
     const result = advance(first, to, 2)
     assert.equal(result.pending?.from, from)
     assert.equal(result.pending?.to, to)
-    assert.match(formatMappingAlert(result.pending!), /Zona pantau searah belum tersedia/)
-    assert.match(formatMappingAlert({ ...result.pending!, bias: to === 'bullish' ? 'bearish' : 'bullish' }), /BERLAWANAN/)
+    assert.match(formatMappingAlert(result.pending!), /Belum ada zona searah/)
+    assert.match(formatMappingAlert({ ...result.pending!, bias: to === 'bullish' ? 'bearish' : 'bullish' }), /melawan ⚠️/)
     assert.deepEqual(advance(result,to,2),result) // retry the same payload
     assert.equal(advance({...result,pending:undefined},to,2).pending, undefined)
     assert.equal(advance(first,to,3).pending, undefined) // missed candle

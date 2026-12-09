@@ -32,7 +32,6 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
   const [showBroken, setShowBroken] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
-  const [rangeExpanded, setRangeExpanded] = useState(false)
   const feed = useMappingFeed(true)
 
   // Jam halaman 10 detik: cukup untuk status "candle tertutup" tanpa render tiap detik.
@@ -195,10 +194,6 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
                 </div>
               )}
             </div>
-            <p className="mt-2 text-[11px] text-white/40">
-              Hijau = demand (calon buy), merah = supply (calon sell), biru putus-putus = range sideways. Garis Entry/SL/TP: tebal saat harga sudah di area, putus-putus bila masih rencana.
-              {feed.errors[chartTf] && chartBars.length > 0 ? ' · Menampilkan candle terakhir.' : ''}
-            </p>
           </Panel>
           <WatchZonesCard model={model} onFocusZone={focusZone} />
           </div>
@@ -207,8 +202,8 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
 
         <EntryGuideCard model={model} />
 
-        <div className={`grid items-start gap-4 ${rangeExpanded ? '' : 'lg:grid-cols-2'}`}>
-          <RegimeCard model={model} m15={bars.M15 ?? []} expanded={rangeExpanded} onToggleExpand={() => setRangeExpanded(value => !value)} onShowRange={() => {
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          <RegimeCard model={model} onShowRange={() => {
             setChartTf('M15')
             setLayers(current => ({ ...current, range: true }))
             document.getElementById('mapping-chart')?.scrollIntoView({ block: 'start' })

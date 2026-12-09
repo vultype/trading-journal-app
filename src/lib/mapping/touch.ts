@@ -1,0 +1,60 @@
+// Sentuhan zona tanpa syarat: setiap zona supply/demand aktif yang disentuh harga
+// (atau candle M5 terbaru) memicu notifikasi, lengkap dengan rencana Entry/SL/TP.
+import type { Bar } from './core'
+import type { MappingModel } from './model'
+import type { RankedZone } from './zones'
+
+export type ZoneTouchSignal = {
+  direction: 'bullish' | 'bearish'
+  zone: { id: string; label: string; low: number; high: number; distal: number }
+  strength: string
+  verdict: { title: string }
+  counter: boolean
+  plan: { entry: number; stop: number; targets: number[] }
+}
+
+const BUFFER = 0.3 // $0,30 = 3 pips
+
+/** Zona yang disentuh harga sekarang atau oleh candle M5 dalam `windowMs` terakhir. */
+export function touchedZones(ranked: RankedZone[], price: number | null, recent: Bar[]): RankedZone[] {
+  return ranked.filter(zone => {
+    const lo = zone.low - BUFFER, hi = zone.high + BUFFER
+    if (price !== null && price >= lo && price <= hi) return true
+    return recent.some(bar => bar.l <= hi && bar.h >= lo)
+  })
+}
+
+export function zonePlan(zone: RankedZone, ranked: RankedZone[], price: number | null, atr: number) {
+  const buy = zone.kind === 'demand'
+  const pad = Math.max(0.5, atr * 0.1)
+  const entry = price !== null && price >= zone.low && price <= zone.high ? price : buy ? zone.high : zone.low
+  const stop = buy ? zone.distal - pad : zone.distal + pad
+  const risk = Math.max(Math.abs(entry - stop), 0.5)
+  const dir = buy ? 1 : -1
+  const tp1 = entry + dir * risk
+  const opposite = ranked
+    .filter(z => z.kind !== zone.kind && (buy ? z.low > entry + risk * 1.2 : z.high < entry - risk * 1.2))
+    .map(z => (buy ? z.low : z.high))
+    .sort((a, b) => (buy ? a - b : b - a))[0]
+  const tp2 = opposite !== undefined && Math.abs(opposite - entry) <= risk * 3 ? opposite : entry + dir * risk * 2
+  const r = (v: number) => Math.round(v * 100) / 100
+  return { entry: r(entry), stop: r(stop), targets: [r(tp1), r(tp2)] }
+}
+
+export function zoneTouchSignals(model: MappingModel, recent: Bar[]): ZoneTouchSignal[] {
+  const atr = model.regime?.metrics.atr ?? 3
+  const bias = model.dayBias.direction
+  return touchedZones(model.ranked, model.price, recent).map(zone => {
+    const direction = zone.kind === 'demand' ? 'bullish' as const : 'bearish' as const
+    const counter = bias !== 'neutral' && bias !== direction
+    // Pakai rencana panduan entry bila zonanya sama, supaya angka = tiket di dashboard.
+    const guidePlan = model.guide.touch?.zone.id === zone.id ? model.guide.plan
+      : model.guide.scalp?.touch.zone.id === zone.id ? model.guide.scalp.plan : null
+    const plan = guidePlan ? { entry: guidePlan.entry, stop: guidePlan.stop, targets: guidePlan.targets.map(t => t.price) } : zonePlan(zone, model.ranked, model.price, atr)
+    return {
+      direction, counter, plan, strength: zone.strengthLabel,
+      zone: { id: zone.id, label: zone.label, low: zone.low, high: zone.high, distal: zone.distal },
+      verdict: { title: `${direction === 'bullish' ? 'BUY' : 'SELL'} · ${zone.label}` },
+    }
+  })
+}

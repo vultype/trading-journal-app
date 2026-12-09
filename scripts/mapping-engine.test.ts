@@ -147,7 +147,7 @@ test('notif sentuh zona: sekali per zona, butuh regime trending searah', async (
   assert.equal(zoneTouchSignal(up, far, 185), null, 'jauh dari zona → tidak ada notif')
   const first = advanceTouch({ version: 2 }, signal, 180.2, 1_000)
   assert.ok(first.pendingTouch)
-  assert.match(formatTouchAlert(first.pendingTouch!), /area BUY/)
+  assert.match(formatTouchAlert(first.pendingTouch!), /BUY · Sentuh Demand/)
   const again = advanceTouch({ version: 2, touched: { [signal!.zone.id]: 1_000 } }, signal, 180.2, 60_000)
   assert.equal(again.pendingTouch, undefined, 'zona yang sama tidak dikirim ulang')
 })
@@ -234,9 +234,9 @@ test('scalp tipis: harga di zona lawan bias → plan pendek + notif bertanda cou
   assert.equal(g.scalp!.plan.targets[0].rr, 1, 'TP1 = 1R')
   const state = advanceTouch({ version: 2 }, g.scalp!.touch, 191, 1_000, 'bullish')
   const text = formatTouchAlert(state.pendingTouch!)
-  assert.match(text, /SCALP TIPIS/)
-  assert.match(text, /SL \d/)
-  assert.match(text, /TP1 \d/)
+  assert.match(text, /scalp/)
+  assert.match(text, /SL\s+\d/)
+  assert.match(text, /TP1\s+\d/)
 })
 
 test('ruang gerak harian: ADR, terpakai, sisa ruang', async () => {
@@ -251,4 +251,16 @@ test('ruang gerak harian: ADR, terpakai, sisa ruang', async () => {
   assert.equal(r.projHigh, 108)
   assert.equal(r.roomUp, 6)
   assert.equal(r.roomDown, 9)
+})
+
+test('sentuh zona tanpa syarat: harga / candle M5 menyentuh zona → sinyal + rencana SL/TP', async () => {
+  const { touchedZones, zonePlan } = await import('../src/lib/mapping/touch')
+  const z = (kind: 'demand' | 'supply', low: number, high: number) => ({ id: `${kind}-${low}`, kind, low, high, distal: kind === 'demand' ? low : high, proximal: kind === 'demand' ? high : low, label: kind, strengthLabel: 'Kuat' }) as never
+  const demand = z('demand', 100, 101), supply = z('supply', 110, 111)
+  assert.equal(touchedZones([demand, supply], 100.5, []).length, 1, 'harga di dalam demand')
+  assert.equal(touchedZones([demand, supply], 105, []).length, 0, 'jauh dari zona')
+  assert.equal(touchedZones([demand, supply], 105, [{ t: 0, o: 105, h: 105, l: 100.9, c: 104 }]).length, 1, 'wick candle M5 menyentuh demand')
+  const plan = zonePlan(demand, [demand, supply], 100.8, 2)
+  assert.ok(plan.stop < 100, 'SL di bawah zona demand')
+  assert.ok(plan.targets[0] > plan.entry && plan.targets[1] > plan.targets[0], 'TP di atas entry')
 })

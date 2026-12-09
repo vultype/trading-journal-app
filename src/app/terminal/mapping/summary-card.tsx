@@ -2,7 +2,7 @@
 
 // Kesimpulan untuk scalping: stance besar (FOKUS BUY / FOKUS SELL / TUNGGU /
 // HINDARI), meter arah, kesiapan entry 7 langkah, dan zona yang dipantau.
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, Minus, Send, ShieldAlert, Target } from 'lucide-react'
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, Crosshair, Minus, Send, ShieldAlert, Target } from 'lucide-react'
 import type { MappingModel } from '@/lib/mapping/model'
 import { toPips } from '@/lib/mapping/words'
 import { Radar } from 'lucide-react'
@@ -55,7 +55,6 @@ export function SummaryCard({ model }: { model: MappingModel }) {
         <div className="flex flex-col items-center text-center">
           <div className="w-[210px] max-w-full"><DirectionGauge score={meter} /></div>
           <p className="-mt-1 text-sm font-semibold" style={{ color: zone.color }}>{zone.name} <span className="tabular-nums text-white/45">({meter > 0 ? '+' : ''}{meter})</span></p>
-          <p className="mt-1 text-[11px] leading-snug text-white/45">Arah gabungan: bias hari ini 50% · M15 30% · M5/M1 20%</p>
         </div>
       </div>
 
@@ -71,16 +70,6 @@ export function SummaryCard({ model }: { model: MappingModel }) {
           tone={counts.label === 'Mayoritas bullish' ? TONE.bullish : counts.label === 'Mayoritas bearish' ? TONE.bearish : TONE.neutral}
           sub={`${counts.up.length} bullish · ${counts.down.length} bearish · ${counts.flat} netral`} />
       </div>
-      {summary.reasons.length > 0 && (
-        <details className="group mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02]">
-          <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3 text-xs font-semibold text-white/70 hover:text-white [&::-webkit-details-marker]:hidden">
-            Kenapa kesimpulan ini? <ChevronDown size={14} aria-hidden="true" className="transition-transform group-open:rotate-180" />
-          </summary>
-          <ul className="space-y-1.5 border-t border-white/[0.06] px-3 py-3 text-xs leading-relaxed text-white/70">
-            {summary.reasons.map(reason => <li key={reason} className="flex gap-2"><span aria-hidden="true" className="mt-1.5 size-1 shrink-0 rounded-full bg-white/40" />{reason}</li>)}
-          </ul>
-        </details>
-      )}
     </section>
   )
 }

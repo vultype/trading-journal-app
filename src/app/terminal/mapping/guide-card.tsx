@@ -3,7 +3,7 @@
 // Panduan entry: 3 fase (Konteks → Lokasi → Pemicu) yang bisa diklik per langkah,
 // tiket trade dengan tangga harga (TP / entry / harga / SL), setup utama vs scalp tipis,
 // kalkulator lot, rutinitas, dan larangan.
-import { AlertTriangle, Calculator, Check, ChevronDown, Clock, Compass, Crosshair, ShieldBan, Zap, XCircle } from 'lucide-react'
+import { AlertTriangle, Calculator, Check, ChevronDown, Clock, Compass, Crosshair, Zap, XCircle } from 'lucide-react'
 import { useState } from 'react'
 import type { MappingModel } from '@/lib/mapping/model'
 import type { EntryPlan, GuideStep, StepStatus } from '@/lib/mapping/guide'
@@ -32,23 +32,6 @@ export function phaseStatus(steps: GuideStep[]): StepStatus {
   return 'ok'
 }
 
-const ROUTINE = [
-  'Pasang alert harga di area entry, lalu tunggu — jangan menatap chart terus.',
-  'Saat harga masuk area, turun ke M5 lalu M1. Biarkan pullback selesai.',
-  'Tunggu candle penolakan (sumbu panjang, close menjauhi area) dan M5/M1 searah.',
-  'Entry di candle berikutnya. Stop di balik area sesuai rencana — tidak digeser menjauh.',
-  'Hitung lot dari kalkulator agar risiko tetap sama tiap trade.',
-  'Di TP1 ambil sebagian dan geser stop ke titik entry. Sisanya menuju TP2.',
-  'Batalkan setup bila candle M15 close menembus area — jangan berharap.',
-]
-const AVOID = [
-  'Ada news USD berdampak tinggi ±30 menit.',
-  'Harga di tengah range atau jauh dari zona (mengejar).',
-  'Buy di atap range / sell di dasar range sebelum breakout terkonfirmasi.',
-  'M5 & M1 masih melawan arah yang Anda incar.',
-  'Scalp melawan bias dengan lot besar atau target jauh.',
-  'Sudah rugi beruntun hari ini — berhenti, jangan balas dendam.',
-]
 
 function ProgressRing({ met, total, color }: { met: number; total: number; color: string }) {
   const pct = total ? met / total : 0
@@ -131,7 +114,6 @@ function LotCalculator({ plan }: { plan: EntryPlan }) {
         <p className="mt-2 text-sm text-white/80">Risiko <b className="tabular-nums">${riskUsd.toFixed(2)}</b> → lot maksimum <b className="tabular-nums text-primary">{lot.toFixed(2)}</b></p>
         {lot === 0 && riskUsd > 0 && <p className="mt-0.5 text-[11px] text-amber-300/80">Risiko terlalu kecil untuk stop {plan.stopPips} pips (min. 0,01 lot = ${(plan.stopPips * 0.1).toFixed(2)}).</p>}
         {lot > 0 && <p className="mt-0.5 text-[11px] text-white/50">Di TP1 ≈ <b className="tabular-nums text-emerald-300">+${(plan.targets[0].pips * 10 * lot).toFixed(2)}</b> · bila SL kena ≈ <b className="tabular-nums text-red-300">−${(plan.stopPips * 10 * lot).toFixed(2)}</b></p>}
-        <p className="mt-1.5 text-[10px] leading-snug text-white/35">Asumsi 1 lot = 100 oz ($10 per pip). Cek ukuran kontrak broker Anda; spread belum termasuk.</p>
       </div>
     </details>
   )
@@ -195,7 +177,6 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
   const { guide } = model
   const firstOpen = guide.steps.find(step => step.status === 'wait' || step.status === 'stop')?.key ?? guide.steps[0]?.key ?? null
   const [picked, setPicked] = useState<string | null>(null)
-  const [tab, setTab] = useState<'routine' | 'avoid'>('routine')
   const selected = guide.steps.find(step => step.key === (picked ?? firstOpen)) ?? null
   const color = guide.state === 'ready' ? (guide.side === 'buy' ? TONE.bullish.hex : TONE.bearish.hex) : guide.state === 'blocked' ? TONE.warning.hex : 'rgba(255,255,255,0.55)'
   const sideTone = guide.side === 'buy' ? TONE.bullish : guide.side === 'sell' ? TONE.bearish : TONE.neutral
@@ -258,7 +239,6 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
                       <span className={`text-[11px] font-semibold ${meta.text}`}>{meta.label}</span>
                     </div>
                     <p className="mt-2 text-[13px] leading-relaxed text-white/80">{selected.detail}</p>
-                    <p className="mt-2 rounded-lg bg-black/25 px-3 py-2 text-xs leading-relaxed text-white/60"><b className="font-semibold text-white/75">Cara memeriksa:</b> {selected.howto}</p>
                     <div className="mt-3 flex justify-between">
                       <button type="button" disabled={index <= 1} onClick={() => setPicked(guide.steps[index - 2]?.key ?? null)} className="min-h-8 rounded-lg px-2.5 text-xs font-semibold text-white/55 hover:bg-white/[0.06] hover:text-white disabled:opacity-30">← Sebelumnya</button>
                       <button type="button" disabled={index >= guide.steps.length} onClick={() => setPicked(guide.steps[index]?.key ?? null)} className="min-h-8 rounded-lg px-2.5 text-xs font-semibold text-white/55 hover:bg-white/[0.06] hover:text-white disabled:opacity-30">Berikutnya →</button>
@@ -272,20 +252,6 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
         <TradeTicket model={model} />
       </div>
 
-      <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02]">
-        <div role="tablist" aria-label="Kebiasaan eksekusi" className="flex gap-1 border-b border-white/[0.06] p-1">
-          {([['routine', 'Rutinitas eksekusi', Check], ['avoid', 'Jangan entry bila…', ShieldBan]] as const).map(([key, label, Icon]) => (
-            <button key={key} role="tab" type="button" aria-selected={tab === key} onClick={() => setTab(key)}
-              className={`flex min-h-9 items-center gap-1.5 rounded-lg px-3 text-xs font-semibold transition-colors ${tab === key ? key === 'avoid' ? 'bg-red-400/10 text-red-200' : 'bg-white/[0.08] text-white' : 'text-white/50 hover:text-white'}`}>
-              <Icon size={13} aria-hidden="true" />{label}
-            </button>
-          ))}
-        </div>
-        {tab === 'routine'
-          ? <ol className="grid gap-x-6 gap-y-1.5 p-3 text-xs leading-relaxed text-white/65 md:grid-cols-2">{ROUTINE.map((item, i) => <li key={item} className="flex gap-2"><span className="grid size-5 shrink-0 place-items-center rounded-full bg-white/[0.06] text-[10px] font-semibold tabular-nums text-white/60">{i + 1}</span>{item}</li>)}</ol>
-          : <ul className="grid gap-x-6 gap-y-1.5 p-3 text-xs leading-relaxed text-white/65 md:grid-cols-2">{AVOID.map(item => <li key={item} className="flex gap-2"><XCircle size={13} aria-hidden="true" className="mt-0.5 shrink-0 text-red-300/70" />{item}</li>)}</ul>}
-      </div>
-      <p className="mt-3 text-[11px] text-white/40">Eksekusi tetap di tangan Anda. Ini bukan jaminan profit dan bukan saran investasi.</p>
     </Panel>
   )
 }
