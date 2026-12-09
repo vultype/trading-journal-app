@@ -6,6 +6,7 @@ import { AlertTriangle, Calculator, Check, ChevronDown, Clock, Compass, XCircle 
 import { useState } from 'react'
 import type { MappingModel } from '@/lib/mapping/model'
 import type { EntryPlan, StepStatus } from '@/lib/mapping/guide'
+import { BiasLadder } from './bias-ladder'
 import { fmt, TONE } from './shared'
 import { Panel } from './sections'
 
@@ -29,7 +30,9 @@ const ROUTINE = [
 const AVOID = [
   'Ada news USD berdampak tinggi ±30 menit.',
   'Harga di tengah range atau jauh dari zona (mengejar).',
-  'M15 transisi / tren melemah / market sepi.',
+  'Arah melawan bias hari ini (mis. sell saat bias bullish).',
+  'Buy di atap range / sell di dasar range sebelum breakout terkonfirmasi.',
+  'M15 transisi tanpa range / tren melemah / market sepi.',
   'M5 & M1 masih melawan arah yang Anda incar.',
   'Sudah rugi beruntun hari ini — berhenti, jangan balas dendam.',
 ]
@@ -47,7 +50,7 @@ function PlanView({ plan, active }: { plan: EntryPlan; active: boolean }) {
   return (
     <div className={`space-y-3 ${active ? '' : 'opacity-75'}`}>
       <div className={`rounded-xl px-3 py-2.5 ring-1 ring-inset ${tone.soft}`}>
-        <p className="text-[11px] font-semibold uppercase tracking-wider opacity-80">{active ? 'Rencana' : 'Rencana (belum aktif)'} {buy ? 'BUY' : 'SELL'} · {plan.mode === 'range' ? 'main range' : 'ikut tren'}</p>
+        <p className="text-[11px] font-semibold uppercase tracking-wider opacity-80">{active ? 'Rencana' : 'Rencana (belum aktif)'} {buy ? 'BUY' : 'SELL'} · {plan.mode === 'range' ? 'main range' : plan.mode === 'breakout' ? 'breakout + retest' : 'ikut tren'}</p>
         <p className="mt-0.5 text-sm font-semibold">{plan.area} {fmt(plan.entryLow)} – {fmt(plan.entryHigh)}</p>
       </div>
       <dl className="grid grid-cols-2 gap-2 text-xs">
@@ -99,7 +102,8 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
     : guide.state === 'blocked' ? TONE.warning : TONE.neutral
   return (
     <Panel id="mapping-guide" title="Panduan entry" icon={Compass}
-      info="Checklist 7 langkah dari data live terminal. Entry baru layak bila semua langkah terpenuhi (kuning = boleh tapi hati-hati). Ini alat disiplin, bukan sinyal: uji ulang data belum menunjukkan zona punya keunggulan entry, jadi eksekusi dan manajemen risiko tetap di tangan Anda.">
+      info="Urutan: 1) bias hari ini (D1, H4, H1, posisi vs Pivot) menentukan ARAH — panduan tidak pernah menyarankan entry melawannya; 2) kondisi M15 menentukan CARA (ikut tren, main range, atau breakout + retest); 3) M5/M1 menentukan TIMING. Checklist 7 langkah dari data live terminal. Entry baru layak bila semua langkah terpenuhi (kuning = boleh tapi hati-hati). Ini alat disiplin, bukan sinyal: uji ulang data belum menunjukkan zona punya keunggulan entry, jadi eksekusi dan manajemen risiko tetap di tangan Anda.">
+      {guide.steps.length > 0 && <div className="mb-3"><BiasLadder model={model} /></div>}
       <div className={`rounded-xl px-4 py-3 ring-1 ring-inset ${tone.soft}`}>
         <p role="status" className="text-xl font-semibold">{guide.headline}</p>
         <p className="mt-1 text-[13px] leading-relaxed text-white/75"><b className="font-semibold text-white/90">Yang ditunggu:</b> {guide.next}</p>
@@ -137,7 +141,7 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
         </ol>
         <div>
           {guide.plan ? <PlanView plan={guide.plan} active={guide.state === 'ready'} /> : (
-            <p className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-sm leading-relaxed text-white/50">Rencana entry (area, stop, target, rasio risiko:reward, kalkulator lot) muncul begitu ada arah yang jelas — saat M15 trending atau harga mendekati tepi range.</p>
+            <p className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-sm leading-relaxed text-white/50">Rencana entry (area, stop, target, rasio risiko:reward, kalkulator lot) muncul begitu ada setup searah bias hari ini — M15 trending searah, harga di tepi range, atau breakout searah bias.</p>
           )}
         </div>
       </div>

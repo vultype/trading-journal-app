@@ -104,3 +104,38 @@ export function alignment(reads: TfRead[]) {
   const label = Math.abs(score) >= 60 ? 'Selaras kuat' : Math.abs(score) >= 30 ? 'Cukup selaras' : 'Tidak selaras'
   return { score, label, conflicts }
 }
+
+export type DayBiasPart = { key: 'D1' | 'H4' | 'H1' | 'pivot'; label: string; direction: Direction; weight: number }
+export type DayBias = {
+  direction: Direction
+  /** −6..+6: D1 ×2, H4 ×2, H1 ×1, posisi vs Pivot ×1. */
+  score: number
+  strength: 'kuat' | 'sedang' | 'lemah'
+  parts: DayBiasPart[]
+  /** Satu kalimat alasan, mis. "H4 bullish, harga di atas Pivot; D1 & H1 netral". */
+  summary: string
+}
+
+/**
+ * Bias hari ini = SATU arah acuan untuk semua kartu (kesimpulan, panduan entry,
+ * level kunci, dashboard). Gabungan arah D1, H4, H1 dan posisi harga vs Pivot.
+ */
+export function dayBias(d1: TfRead | null, h4: TfRead | null, h1: TfRead | null, price: number | null, pivot: number | null): DayBias {
+  const parts: DayBiasPart[] = [
+    { key: 'D1', label: 'D1', direction: d1?.direction ?? 'neutral', weight: 2 },
+    { key: 'H4', label: 'H4', direction: h4?.direction ?? 'neutral', weight: 2 },
+    { key: 'H1', label: 'H1', direction: h1?.direction ?? 'neutral', weight: 1 },
+    { key: 'pivot', label: 'Pivot', direction: price === null || pivot === null ? 'neutral' : price > pivot ? 'bullish' : price < pivot ? 'bearish' : 'neutral', weight: 1 },
+  ]
+  const score = parts.reduce((sum, part) => sum + part.weight * (part.direction === 'bullish' ? 1 : part.direction === 'bearish' ? -1 : 0), 0)
+  const direction: Direction = score >= 2 ? 'bullish' : score <= -2 ? 'bearish' : 'neutral'
+  const strength = Math.abs(score) >= 4 ? 'kuat' : Math.abs(score) >= 2 ? 'sedang' : 'lemah'
+  const say = (part: DayBiasPart) => part.key === 'pivot'
+    ? `harga ${part.direction === 'bullish' ? 'di atas' : part.direction === 'bearish' ? 'di bawah' : 'di'} Pivot`
+    : `${part.label} ${part.direction === 'neutral' ? 'netral' : part.direction}`
+  const active = parts.filter(part => part.direction !== 'neutral')
+  const flat = parts.filter(part => part.direction === 'neutral' && part.key !== 'pivot')
+  const summary = (active.length ? active.map(say).join(', ') : 'Semua timeframe besar netral') +
+    (flat.length && active.length ? `; ${flat.map(part => part.label).join(' & ')} netral` : '')
+  return { direction, score, strength, parts, summary }
+}

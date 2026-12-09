@@ -36,14 +36,17 @@ function groupDirection(reads: TfRead[]): Direction {
   return score > 0 && score >= reads.length / 2 ? 'bullish' : score < 0 && -score >= reads.length / 2 ? 'bearish' : 'neutral'
 }
 
-/** Satu kalimat cara bertindak dari tiga kelompok timeframe. */
-function advice(context: Direction, zone: Direction, entry: Direction) {
-  if (zone === 'neutral') return 'Timeframe zona (M15/M30) netral — belum ada arah intraday. Lebih baik main range atau menunggu.'
-  const buy = zone === 'bullish'
-  if (entry === zone && (context === zone || context === 'neutral')) return `Kompak ${zone} dari zona sampai entry — cari ${buy ? 'buy' : 'sell'} saat pullback, jangan kejar.`
-  if (entry === zone) return `Zona & entry ${zone}, tapi arah besar ${context} — boleh ${buy ? 'buy' : 'sell'} dengan target pendek.`
-  if (entry === 'neutral') return `Zona ${zone}, entry (M5/M1) masih netral — tunggu M5/M1 ikut ${zone} sebelum masuk.`
-  return `Zona ${zone} tapi M5/M1 sedang ${entry} — ini pullback. Tunggu M5/M1 berbalik ${zone} di area zona.`
+/** Cara membaca tiga kelompok timeframe, selalu relatif terhadap bias hari ini (sama dengan panduan entry). */
+function advice(bias: Direction, zone: Direction, entry: Direction) {
+  const act = (d: Direction) => d === 'bullish' ? 'buy' : 'sell'
+  if (bias === 'neutral') {
+    return `Bias hari ini netral — M15/M30 ${zone === 'neutral' ? 'belum jelas' : zone}, M5/M1 ${entry === 'neutral' ? 'netral' : entry}. Tanpa arah besar: main di tepi range atau tunggu breakout terkonfirmasi, target pendek.`
+  }
+  if (zone === 'neutral') return `Bias hari ini ${bias}, M15/M30 belum jelas — ${act(bias)} hanya di tepi range atau setelah breakout searah bias.`
+  if (zone !== bias) return `M15/M30 ${zone} melawan bias hari ini (${bias}) — anggap koreksi. Jangan ${act(zone)}; tunggu M15 kembali ${bias}.`
+  if (entry === bias) return `Kompak ${bias} dari bias hari ini sampai M5/M1 — cari ${act(bias)} saat pullback ke zona, jangan kejar.`
+  if (entry === 'neutral') return `Bias & M15/M30 ${bias}, M5/M1 masih netral — tunggu M5/M1 ikut ${bias} di area zona.`
+  return `M5/M1 sedang ${entry} = pullback dalam arah ${bias}. Tunggu M5/M1 kembali ${bias} di area zona, lalu ${act(bias)}.`
 }
 
 function VolBar({ level }: { level: VolLevel }) {
@@ -73,7 +76,7 @@ export function TimeframeMatrix({ model }: { model: MappingModel }) {
         <span className="bg-white/20 transition-[width] duration-300" style={{ width: `${counts.flat / total * 100}%` }} />
         <span className="bg-red-400/80 transition-[width] duration-300" style={{ width: `${counts.down.length / total * 100}%` }} />
       </div>
-      <p className={`mb-4 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed ring-1 ring-inset ${TONE[groupDirs[1]].soft}`}>{advice(groupDirs[0], groupDirs[1], groupDirs[2])}</p>
+      <p className={`mb-4 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed ring-1 ring-inset ${TONE[model.dayBias.direction].soft}`}>{advice(model.dayBias.direction, groupDirs[1], groupDirs[2])}</p>
 
       <div role="tablist" aria-label="Pilih timeframe" className="grid gap-3 lg:grid-cols-[3fr_2fr_2fr]">
         {GROUPS.map((group, index) => {

@@ -7,7 +7,7 @@ import { entryGuide, type EntryGuide } from './guide'
 import { regimeSeries, regimeVerdict, type RegimeResult, type RegimeVerdict } from './regime'
 import { marketSummary, zoneTouchSignal, type MarketSummary } from './summary'
 import { clamp } from './core'
-import { alignment, dominantBias, readTimeframe, type Bias, type TfRead } from './trend'
+import { alignment, dayBias, dominantBias, readTimeframe, type Bias, type DayBias, type TfRead } from './trend'
 import { detectZones, rankZones, zoneReaction, type MapZone, type RankedZone, type ZoneReaction } from './zones'
 
 // Scalper: zona dicari di M15 & M30, entry dikonfirmasi di M1/M5.
@@ -30,6 +30,8 @@ export type MappingModel = {
   ranked: RankedZone[]
   reads: TfRead[]
   bias: Bias
+  /** Bias hari ini (D1/H4/H1/Pivot): acuan arah tunggal untuk semua kartu. */
+  dayBias: DayBias
   align: ReturnType<typeof alignment>
   regime: RegimeResult | null
   verdict: RegimeVerdict | null
@@ -39,7 +41,7 @@ export type MappingModel = {
   nextNews: ModelEvent | null
   reaction: ZoneReaction
   summary: MarketSummary
-  /** Arah gabungan −100..+100: regime M15 (60%) + keselarasan timeframe (40%). */
+  /** Arah gabungan −100..+100: bias hari ini (50%) + kondisi M15 (30%) + M5/M1 (20%). */
   meter: number
   /** Kesimpulan searah + harga di zona searah (pemicu notifikasi Telegram). */
   touch: ReturnType<typeof zoneTouchSignal>
@@ -92,11 +94,12 @@ export function buildMappingModel(
   })
   const byTf = (tf: MapTF) => reads.find(read => read.tf === tf) ?? null
   const bias = dominantBias(byTf('D1'), byTf('H4'))
+  const levels = bars.D1 ? dailyLevels(bars.D1, now) : null
+  const today = dayBias(byTf('D1'), byTf('H4'), byTf('H1'), price, levels?.pivot ?? null)
   const align = alignment(reads)
   const regime = m15.length ? regimeSeries(m15, TF_MS.M15) : null
-  const verdict = regime ? regimeVerdict(regime, price ?? regime.metrics.ema20, bias.direction) : null
+  const verdict = regime ? regimeVerdict(regime, price ?? regime.metrics.ema20, today.direction) : null
   const fomo = price && closed.M5 ? fomoRisk(price, m15, closed.M5, ranked) : null
-  const levels = bars.D1 ? dailyLevels(bars.D1, now) : null
 
   const high = calendar.filter(event => event.impact === 'High')
   const news = high.find(event => Math.abs(now - event.time) <= 30 * 60_000) ?? null
@@ -109,22 +112,35 @@ export function buildMappingModel(
     return { samples: sum.samples + result.samples, held: sum.held + result.held, broke: sum.broke + result.broke, pending: sum.pending + result.pending }
   }, { samples: 0, held: 0, broke: 0, pending: 0 })
 
-  const summary = marketSummary({
-    fresh, marketClosed, news: news ? { title: news.title, time: news.time } : null,
-    bias, regime, conflicts: align.conflicts, fomo, zones: ranked, price: price ?? 0,
-  })
-
-  const verdictPart = !regime ? 0
-    : regime.state === 'bullish' || regime.state === 'bearish'
-      ? (regime.state === 'bullish' ? 1 : -1) * (regime.strength / 100) * (verdict?.tone === 'warning' ? 0.5 : 1)
-      : regime.state === 'transition' ? Math.sign(regime.metrics.slope) * 0.25 : 0
-  const meter = Math.round(clamp(verdictPart * 60 + align.score * 0.4, -100, 100))
-  const touch = price ? zoneTouchSignal(regime, ranked, price, bias.direction) : null
-
   const guide = entryGuide({
-    price, fresh, marketClosed, news: news ? { title: news.title } : null, bias, regime, verdictTone: verdict?.tone ?? null,
+    price, fresh, marketClosed, news: news ? { title: news.title } : null, dayBias: today, regime, verdictTone: verdict?.tone ?? null,
     zones: ranked, fomo, reads, m1: closed.M1 ?? [], m5: closed.M5 ?? [], levels, atr: refAtr, cost,
   })
 
-  return { guide, meter, touch, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
+  // Kesimpulan = keputusan panduan entry (satu sumber). marketSummary tetap menangani
+  // kondisi gerbang (pasar tutup, data tertunda, news) dan menyusun alasan detail.
+  const base = marketSummary({
+    fresh, marketClosed, news: news ? { title: news.title, time: news.time } : null,
+    bias, regime, conflicts: align.conflicts, fomo, zones: ranked, price: price ?? 0,
+  })
+  const gated = marketClosed || !fresh || !!news || !regime
+  const summary = gated ? base : {
+    ...base,
+    tone: guide.story.tone, headline: guide.story.headline, action: guide.story.action,
+    reasons: [`Bias hari ini ${today.direction === 'neutral' ? 'netral' : today.direction} (${today.summary}).`, ...base.reasons.filter(reason => !reason.startsWith('Konteks '))],
+    watch: guide.watch, focusZone: guide.watch[0]?.zone ?? null,
+  }
+
+  const sign = (d: string | undefined) => d === 'bullish' ? 1 : d === 'bearish' ? -1 : 0
+  const m15Part = !regime ? 0
+    : regime.state === 'bullish' || regime.state === 'bearish'
+      ? sign(regime.state) * (regime.strength / 100) * (verdict?.tone === 'warning' ? 0.5 : 1)
+      : regime.breakout ? (regime.breakout === 'up' ? 0.5 : -0.5) : 0
+  const timing = (sign(byTf('M5')?.direction) + sign(byTf('M1')?.direction)) / 2
+  const meter = Math.round(clamp((today.score / 6) * 50 + m15Part * 30 + timing * 20, -100, 100))
+  const touch = price ? zoneTouchSignal(regime, ranked, price, today.direction) : null
+  // Notifikasi sentuh zona hanya bila searah bias hari ini (atau bias netral).
+  const touchOk = touch && (today.direction === 'neutral' || today.direction === touch.direction) ? touch : null
+
+  return { guide, meter, touch: touchOk, dayBias: today, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }

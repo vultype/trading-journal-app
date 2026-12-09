@@ -25,6 +25,10 @@ import { formatXauPips, xauFromPips, xauToPips } from '@/lib/xau-pips'
 import { scalpCandlesFresh, scalpMarketContext, swingLevels } from '@/lib/scalp-market-context'
 import { scalpSetup } from '@/lib/scalp-setup'
 import { mapZones } from '@/lib/zones-legacy'
+import { buildMappingModel } from '@/lib/mapping/model'
+import { mappingCost } from '@/lib/mapping/cost'
+import { regimeLabel } from '@/lib/mapping/regime'
+import { useMappingFeed } from '@/app/terminal/mapping/use-mapping-feed'
 import { aggregateM3 } from './aggregate-m3'
 import { TradingViewChart } from './TradingViewChart'
 import { aiFetch } from '@/lib/ai-fetch'
@@ -958,6 +962,15 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const clock = useMemo(() => new Date(now).toLocaleTimeString('id-ID', { timeZone: 'Asia/Jakarta' }), [now])
   const tf = live.data?.tf
   const marketContext = useMemo(() => tf ? scalpMarketContext(tf) : null, [tf])
+  // Keputusan scalping memakai engine yang SAMA dengan halaman Mapping, supaya
+  // dashboard dan Mapping tidak pernah memberi arah yang berbeda.
+  const { bars: mapBars, quote: mapQuote, calendar: mapCalendar } = useMappingFeed(isPro)
+  const mappingNow = Math.floor(now / 10_000) * 10_000
+  const mapping = useMemo(() => {
+    if (!mapBars.M15) return null
+    const model = buildMappingModel(mapBars, mapQuote, mapCalendar, mappingNow, (mapQuote?.spread ?? 0.2) + (mappingCost ?? 0))
+    return model.regime && model.price ? model : null
+  }, [mapBars, mapQuote, mapCalendar, mappingNow])
   const session = sessionSummary([], now).find(row => row.status === 'berlangsung')?.name ?? 'Di luar sesi pantau'
 
   if (!live.data) return (
@@ -1245,6 +1258,18 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
   const structureReady = scalpCandlesFresh(feed.tf, now, ['M15', 'H1'])
   const dir = structureReady ? confirmedBias.direction : 'NETRAL'
   const structureLabel = structureReady ? structure.biasLabel : 'Data struktur belum segar'
+  // ── Keputusan terpadu (engine Mapping) ──
+  const dayWord = (d: string) => d === 'bullish' ? 'Bullish' : d === 'bearish' ? 'Bearish' : 'Netral'
+  const decision = mapping ? {
+    bias: mapping.dayBias,
+    tone: mapping.summary.tone,
+    headline: mapping.summary.headline,
+    action: mapping.summary.action,
+    guide: mapping.guide,
+    regimeText: `${regimeLabel[mapping.regime!.state]}${mapping.regime!.breakout ? ` → breakout ${mapping.regime!.breakout === 'up' ? 'atas' : 'bawah'}` : ''}${mapping.verdict ? ` · ${mapping.verdict.title}` : ''}`,
+  } : null
+  const macroVsDay = decision && decision.bias.direction !== 'neutral' && sc.label !== 'NETRAL'
+    ? (sc.label === 'BULLISH') === (decision.bias.direction === 'bullish') ? 'searah' : 'berlawanan' : null
 
   const latestM1 = live.m1.at(-1)
   const reactionBar = live.m1.filter(bar => bar.t <= now && now - bar.t < 60_000).at(-1)
@@ -1273,15 +1298,15 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       : 'Data M1 belum segar'
   const StructureOverview = (
     <div className="grid gap-3 lg:grid-cols-3">
-      <Panel title="Bias Struktur M15" icon={GitBranch}>
+      <Panel title="Bias Struktur M15" icon={GitBranch} info="Struktur M15 = arah swing high/low terakhir di M15. Saat koreksi melawan bias hari ini, struktur M15 bisa sementara berlawanan — itu bukan sinyal entry. Arah entry tetap mengikuti bias hari ini (lihat kartu utama).">
         <p className="text-xl font-bold text-white">{structureLabel}</p>
-        <p className="mt-1 text-xs text-white/60">Candle M15 tertutup</p>
+        <p className="mt-1 text-xs text-white/60">Candle M15 tertutup{decision && structureReady && dir !== 'NETRAL' && decision.bias.direction !== 'neutral' ? (dir === 'BULLISH') === (decision.bias.direction === 'bullish') ? ' · searah bias hari ini' : ` · berlawanan bias hari ini (${decision.bias.direction}) — anggap koreksi` : ''}</p>
         {structureReady && confirmedBias.boundary !== null && <p className="mt-1 text-xs text-white/60">
           {dir === 'NETRAL' ? 'Level struktur yang ditembus' : 'Batas struktur M15'} · {f2(confirmedBias.boundary)}
         </p>}
         <div className="mt-3 space-y-1.5 text-xs text-white/75">
           <p>Konteks H1 · {structureReady ? structure.h1Label : 'Data tertunda'}</p>
-          <p>Regime M15 · {structureReady ? regime.label : 'Data tertunda'}</p>
+          <p>Regime M15 · {decision ? decision.regimeText : structureReady ? regime.label : 'Data tertunda'}</p>
           <p>Momentum M15 · {structureReady ? structure.momentumM15Label : 'Data tertunda'}</p>
           <p>Konfirmasi M5 · {setup.fresh ? structure.momentumLabel : 'Data tertunda'}</p>
         </div>
@@ -1290,14 +1315,17 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
         <p className="text-xl font-bold text-white">{reactionTitle}</p>
         {reaction && <p className="mt-1 text-xs tabular-nums text-white/70">Zona M5 {f2(reaction.zone.low)}–{f2(reaction.zone.high)}</p>}
         <p className="mt-2 text-xs text-white/70">M1 · {marketStale ? 'Data harga tertunda' : momentumM1}{!marketStale && quoteM1 !== null ? ' · candle berjalan' : ''}</p>
-        <p className="mt-1 text-xs text-white/60">Regime M15 · {regime.label}</p>
+        <p className="mt-1 text-xs text-white/60">Regime M15 · {decision ? decision.regimeText : regime.label}</p>
       </Panel>
       <Panel title="Status setup" icon={Crosshair}>
-        <p className="text-xl font-bold text-white">{setup.signaled ? 'Sinyal' : setup.ready ? 'Zona dipantau' : 'Pantau'}</p>
-        <p className="mt-1 text-xs text-white/70">{setup.reason}</p>
+        <p className="text-xl font-bold text-white">{decision ? decision.guide.headline : setup.signaled ? 'Sinyal' : setup.ready ? 'Zona dipantau' : 'Pantau'}</p>
+        <p className="mt-1 text-xs text-white/70">{decision ? decision.guide.next : setup.reason}</p>
         <ol className="mt-3 grid grid-cols-3 gap-2 text-xs" aria-label="Tahapan setup">
           {['Pantau', 'Siap', 'Sinyal'].map((step, index) => {
-            const current = setup.signaled ? 2 : setup.ready ? 1 : 0
+            const g = decision?.guide
+            const current = g
+              ? g.state === 'ready' ? 2 : g.side !== 'wait' && g.steps.find(item => item.key === 'zone')?.status === 'ok' ? 1 : 0
+              : setup.signaled ? 2 : setup.ready ? 1 : 0
             return <li key={step} aria-current={index === current ? 'step' : undefined}
               className={`border-t-2 pt-1.5 ${index <= current ? 'border-primary text-white' : 'border-white/15 text-white/50'}`}>{step}</li>
           })}
@@ -1345,11 +1373,14 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
 
   // ── panel-panel reusable ──
   const SignalMeterPanel = (
-    <Panel title="Signal Meter · XAU/USD" icon={Compass} accent={meterZone(sc.overall).color} info="Rangkuman keseluruhan dari 3 pilar (makro, teknikal, sentimen). Jarum ke kanan = bullish, ke kiri = bearish. Warna kartu ikut arah tren (hijau bullish / merah bearish).">
+    <Panel title="Signal Meter · XAU/USD" icon={Compass} accent={meterZone(sc.overall).color} info="Tekanan fundamental & antar-aset dari 3 pilar (makro, teknikal, sentimen) — gambaran beberapa jam sampai hari. BUKAN timing entry scalping: arah entry mengikuti Bias hari ini dan kondisi M15 di kartu utama / Mapping. Saat searah, keyakinan bertambah; saat berlawanan, pakai target lebih pendek.">
       <div className="flex flex-col items-center">
         <div className="w-[210px] max-w-full"><Gauge score={sc.overall} /></div>
         <p className="text-lg font-black -mt-2 leading-none" style={{ color: meterZone(sc.overall).color }}>{meterZone(sc.overall).name}</p>
         <p className="text-[10px] text-white/35 mt-1 tabular-nums">Skor indikator {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · Confidence {sc.confidence}%</p>
+        {decision && <p className={`mt-1.5 text-center text-[10px] leading-snug ${macroVsDay === 'searah' ? 'text-emerald-300/80' : macroVsDay === 'berlawanan' ? 'text-amber-300/80' : 'text-white/45'}`}>
+          {macroVsDay === 'searah' ? `Searah bias hari ini (${decision.bias.direction}) — mendukung setup.` : macroVsDay === 'berlawanan' ? `Berlawanan dengan bias hari ini (${decision.bias.direction}) — ambil target pendek.` : 'Netral terhadap bias hari ini.'}
+        </p>}
       </div>
       <div className="mt-2.5 space-y-1.5 text-[11px]">
         <div className="flex justify-between"><span className="text-white/45">Pendorong utama</span><span className="font-semibold text-white/85">{strongestPillar}</span></div>
@@ -2111,7 +2142,9 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
 
   // Strip insight (Ringkasan) — metrik turunan penting dalam satu pandangan
   // ── Decision Hero: jawaban satu-pandang (arah + keyakinan + kondisi + aksi) ──
-  const heroClr = dir === 'BULLISH' ? '#34d399' : dir === 'BEARISH' ? '#f87171' : '#9ca3af'
+  const heroClr = decision
+    ? decision.tone === 'bullish' ? '#34d399' : decision.tone === 'bearish' ? '#f87171' : decision.tone === 'warning' ? '#fbbf24' : '#9ca3af'
+    : dir === 'BULLISH' ? '#34d399' : dir === 'BEARISH' ? '#f87171' : '#9ca3af'
   const DecisionHero = (
     <div className="relative overflow-hidden rounded-2xl border border-white/[0.09] bg-[#0b100e] p-4 sm:p-5"
       style={{ backgroundImage: `radial-gradient(120% 140% at 0% 0%, ${heroClr}1c, transparent 50%), linear-gradient(to bottom, rgba(255,255,255,0.03), transparent 45%)`, boxShadow: `inset 0 1px 0 0 ${heroClr}55` }}>
@@ -2119,23 +2152,33 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
       <div className="relative flex flex-col lg:flex-row lg:items-center gap-4 lg:gap-6">
         <div className="flex items-center gap-4 lg:pr-6 lg:border-r lg:border-white/[0.07]">
           <div className="relative w-[74px] h-[74px] shrink-0">
-            <svg viewBox="0 0 36 36" className="w-[74px] h-[74px] -rotate-90"><circle cx="18" cy="18" r="15.5" fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="3" /><circle cx="18" cy="18" r="15.5" fill="none" stroke={heroClr} strokeWidth="3" strokeDasharray={`${sc.confidence / 100 * 97.4} 97.4`} strokeLinecap="round" /></svg>
-            <span className="absolute inset-0 flex flex-col items-center justify-center"><span className="text-lg font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase tracking-wider mt-0.5">yakin</span></span>
+            <svg viewBox="0 0 36 36" className="w-[74px] h-[74px] -rotate-90"><circle cx="18" cy="18" r="15.5" fill="none" stroke="rgba(255,255,255,0.07)" strokeWidth="3" /><circle cx="18" cy="18" r="15.5" fill="none" stroke={heroClr} strokeWidth="3" strokeDasharray={`${(decision && decision.guide.steps.length ? decision.guide.met / decision.guide.steps.length : sc.confidence / 100) * 97.4} 97.4`} strokeLinecap="round" /></svg>
+            <span className="absolute inset-0 flex flex-col items-center justify-center">{decision && decision.guide.steps.length
+              ? <><span className="text-lg font-black tabular-nums leading-none">{decision.guide.met}/{decision.guide.steps.length}</span><span className="text-[7px] text-white/40 uppercase tracking-wider mt-0.5">syarat</span></>
+              : <><span className="text-lg font-black tabular-nums leading-none">{sc.confidence}%</span><span className="text-[7px] text-white/40 uppercase tracking-wider mt-0.5">yakin</span></>}</span>
           </div>
           <div>
-            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">Bias Struktur M15</p>
-            <p className="text-2xl font-black leading-none" style={{ color: heroClr }}>{structureLabel}</p>
-            <p className="text-[10px] text-white/45 mt-1.5 tabular-nums">Skor lintas aset {sc.overall > 0 ? '+' : ''}{Math.round(sc.overall)} · {meterZone(sc.overall).name}</p>
+            <p className="text-[9px] font-bold uppercase tracking-widest text-white/40 mb-1">{decision ? 'Bias hari ini' : 'Bias Struktur M15'}</p>
+            <p className="text-2xl font-black leading-none" style={{ color: decision ? (decision.bias.direction === 'bullish' ? '#34d399' : decision.bias.direction === 'bearish' ? '#f87171' : '#9ca3af') : heroClr }}>{decision ? `${dayWord(decision.bias.direction)}${decision.bias.direction !== 'neutral' ? ` · ${decision.bias.strength}` : ''}` : structureLabel}</p>
+            <p className="text-[10px] text-white/45 mt-1.5 leading-snug">{decision ? decision.bias.summary : `Skor lintas aset ${sc.overall > 0 ? '+' : ''}${Math.round(sc.overall)} · ${meterZone(sc.overall).name}`}</p>
           </div>
         </div>
         <div className="flex-1 min-w-0">
           {guardEvent ? (
             <p className="flex items-start gap-2 text-[12px] font-semibold leading-relaxed text-amber-300"><ShieldAlert size={15} className="mt-0.5 shrink-0 text-amber-400" />NEWS GUARD — rilis <b>&ldquo;{guardEvent.title}&rdquo;</b> {evCountdown(guardEvent.time)}. Tahan entry: spike berita mengalahkan sinyal teknikal. Tunggu pasar mencerna dulu.</p>
           ) : (
-            <p className="flex items-start gap-2 text-[12px] text-white/85 font-medium leading-relaxed"><Target size={14} className="mt-0.5 shrink-0" style={{ color: heroClr }} />{kAction}</p>
+            decision ? (
+              <div className="flex items-start gap-2"><Target size={14} className="mt-0.5 shrink-0" style={{ color: heroClr }} />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-bold leading-snug" style={{ color: heroClr }}>{decision.headline}</p>
+                  <p className="mt-0.5 text-[12px] text-white/80 leading-relaxed">{decision.action}</p>
+                  <Link href="/terminal/mapping#mapping-guide" className="mt-1 inline-block text-[11px] font-semibold text-primary">Panduan entry · {decision.guide.met}/{decision.guide.steps.length} syarat — {decision.guide.next} →</Link>
+                </div>
+              </div>
+            ) : <p className="flex items-start gap-2 text-[12px] text-white/85 font-medium leading-relaxed"><Target size={14} className="mt-0.5 shrink-0" style={{ color: heroClr }} />{kAction}</p>
           )}
           <div className="flex flex-wrap items-center gap-1.5 mt-2.5">
-            <span className={`inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold ${regime.c}`}><Signal size={9} /> {regime.label}</span>
+            <span className={`inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold ${regime.c}`}><Signal size={9} /> {decision ? `M15 ${decision.regimeText}` : regime.label}</span>
             <span className={`inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold ${volLabel === 'Tinggi' ? 'text-amber-400' : volLabel === 'Rendah' ? 'text-sky-400' : 'text-emerald-400'}`}><Flame size={9} /> Volatilitas {volLabel}</span>
             <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold text-white/60"><Crosshair size={9} /> {conf.bulls}B/{conf.bears}S dari 3 TF</span>
             <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold text-white/60"><Circle size={7} className="fill-primary text-primary" /> Sesi {session}</span>
@@ -2155,13 +2198,13 @@ export function TradingTerminal({ plan = 'pro', isAdmin = false }: { plan?: 'fre
             </label>
           </div>
         </div>
-        <p className="hidden xl:block text-[9px] text-white/30 max-w-[130px] leading-relaxed shrink-0">Ringkasan otomatis dari teknikal, makro & sentimen. Detail di panel bawah.</p>
+        <p className="hidden xl:block text-[9px] text-white/30 max-w-[150px] leading-relaxed shrink-0">{decision ? <>Keputusan sama dengan halaman Mapping: bias hari ini → kondisi M15 → timing M5/M1. Signal Meter (makro & sentimen) {macroVsDay ? <b className="text-white/55">{macroVsDay}</b> : 'netral terhadap'} bias hari ini.</> : 'Ringkasan otomatis dari teknikal, makro & sentimen. Detail di panel bawah.'}</p>
       </div>
     </div>
   )
   const InsightStrip = (
     <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-      <StatTile icon={Signal} label="Regime M15" value={!structureReady ? 'Data tertunda' : <span className={regime.c}>{regime.label}</span>} sub={regime.desc} tone="neutral" info="Kekuatan tren M15 dari Efficiency Ratio, ADX, dan spread DI. Transisi menandai arah tren yang belum dikonfirmasi struktur." />
+      <StatTile icon={Signal} label="Regime M15" value={decision && mapping?.regime ? <span className={mapping.regime.state === 'bullish' ? 'text-emerald-400' : mapping.regime.state === 'bearish' ? 'text-red-400' : mapping.regime.state === 'sideways' ? 'text-sky-400' : 'text-amber-400'}>{regimeLabel[mapping.regime.state]}{mapping.regime.breakout ? ` → breakout ${mapping.regime.breakout === 'up' ? 'atas' : 'bawah'}` : ''}</span> : !structureReady ? 'Data tertunda' : <span className={regime.c}>{regime.label}</span>} sub={decision && mapping?.verdict ? mapping.verdict.title : regime.desc} tone="neutral" info="Kekuatan tren M15 dari Efficiency Ratio, ADX, dan spread DI. Transisi menandai arah tren yang belum dikonfirmasi struktur." />
       <StatTile icon={Zap} label="Momentum M5" value={!setup.fresh ? 'Data tertunda' : <span className={m5Momentum > 15 ? 'text-emerald-400' : m5Momentum < -15 ? 'text-red-400' : 'text-white/70'}>{structure.momentumLabel}</span>} sub={`skor ${m5Momentum >= 0 ? '+' : ''}${m5Momentum.toFixed(0)} · RSI/MACD/Stoch`} tone={m5Momentum > 15 ? 'bull' : m5Momentum < -15 ? 'bear' : 'neutral'} info="Koreksi menunjukkan momentum M5 berlawanan dengan bias struktur M15." />
       <StatTile icon={ArrowUpDown} label="Posisi Range Hari Ini" value={`${(dayPos * 100).toFixed(0)}%`} sub={dayPos > 0.7 ? 'dekat high' : dayPos < 0.3 ? 'dekat low' : 'tengah range'} tone={dayPos > 0.7 ? 'bull' : dayPos < 0.3 ? 'bear' : 'neutral'} info={`Posisi harga di antara Low ${f2(feed.dayLow)} dan High ${f2(feed.dayHigh)} hari ini.`} />
       <StatTile icon={Scale} label="Sentimen Risiko" value={<span className={riskOn < -0.1 ? 'text-emerald-400' : riskOn > 0.1 ? 'text-red-400' : 'text-white/70'}>{!hasRiskData ? 'Data belum tersedia' : riskOn < -0.1 ? 'Risk-Off' : riskOn > 0.1 ? 'Risk-On' : 'Netral'}</span>} sub={!hasRiskData ? 'Menunggu data lintas aset' : riskOn < -0.1 ? 'pasar takut → bullish emas' : riskOn > 0.1 ? 'pasar berani → tekan emas' : 'seimbang'} tone={riskOn < -0.1 ? 'bull' : riskOn > 0.1 ? 'bear' : 'neutral'} info="Dari VIX, S&P500, Nasdaq, BTC. Risk-off (takut) biasanya mengangkat emas." />

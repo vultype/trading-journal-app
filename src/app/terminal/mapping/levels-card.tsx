@@ -33,7 +33,9 @@ export function LevelsCard({ model, now }: { model: MappingModel; now: number })
   const below = price ? sorted.filter(row => row.value <= price) : []
   const nearUp = above.at(-1) ?? null, nearDown = below[0] ?? null
   const maxDist = price ? Math.max(...sorted.map(row => Math.abs(row.value - price)), 0.01) : 1
-  const lean = levels && price ? (price > levels.pivot ? 'bullish' : 'bearish') : null
+  const abovePivot = levels && price ? price > levels.pivot : null
+  const day = model.dayBias
+  const dayTone = TONE[day.direction]
   const todayRange = levels && Number.isFinite(levels.todayHigh) && Number.isFinite(levels.todayLow) ? levels.todayHigh - levels.todayLow : null
   const used = todayRange !== null && d1 ? todayRange / d1.atr : null
   const rangePos = todayRange && todayRange > 0 && price ? Math.min(100, Math.max(0, (price - levels!.todayLow) / todayRange * 100)) : null
@@ -77,9 +79,10 @@ export function LevelsCard({ model, now }: { model: MappingModel; now: number })
       info="Level dihitung dari candle harian kemarin dan pergerakan hari ini. Level di atas harga = calon resisten (harga bisa tertahan), di bawah harga = calon support (harga bisa memantul). Panjang batang = jarak dari harga dalam pips ($0,10 = 1 pip). Klik level untuk arti dan cara pakainya.">
       {levels && price ? (
         <>
-          <div className={`rounded-xl px-3 py-2.5 text-xs leading-relaxed ring-1 ring-inset ${lean === 'bullish' ? TONE.bullish.soft : TONE.bearish.soft}`}>
-            <p className="text-[13px] font-semibold">Condong {lean === 'bullish' ? 'Bullish' : 'Bearish'} — harga {lean === 'bullish' ? 'di atas' : 'di bawah'} Pivot</p>
-            <p className="mt-0.5 text-white/70">
+          <div className={`rounded-xl px-3 py-2.5 text-xs leading-relaxed ring-1 ring-inset ${dayTone.soft}`}>
+            <p className="text-[13px] font-semibold">Bias hari ini {day.direction === 'neutral' ? 'Netral' : day.direction === 'bullish' ? 'Bullish' : 'Bearish'}</p>
+            <p className="mt-0.5 text-white/70">Harga {abovePivot ? 'di atas' : 'di bawah'} Pivot ({pipsText(price - levels.pivot)}) — hanya 1 dari 4 faktor. {day.summary}.</p>
+            <p className="mt-1 text-white/70">
               {nearUp ? <>Resisten terdekat <b className="tabular-nums text-red-200">{nearUp.name} {fmt(nearUp.value)}</b> ({pipsText(nearUp.value - price)})</> : 'Harga di atas semua level'}
               {' · '}
               {nearDown ? <>support terdekat <b className="tabular-nums text-emerald-200">{nearDown.name} {fmt(nearDown.value)}</b> ({pipsText(price - nearDown.value)})</> : 'harga di bawah semua level'}

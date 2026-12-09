@@ -34,6 +34,13 @@ export type RegimeResult = {
   /** ATR 7 candle dibanding ATR 40 candle. < 0,7 = market sepi. */
   activity: number
   rangeStats: { touchesTop: number; touchesBottom: number; widthAtr: number; width: number } | null
+  /**
+   * Kotak sideways acuan: saat sideways = 12 candle sebelum candle terakhir; saat
+   * transisi setelah sideways (≤ 24 candle lalu) = 12 candle terakhir fase sideways.
+   */
+  box: { low: number; high: number } | null
+  /** Candle M15 terakhir close di luar kotak sideways. */
+  breakout: 'up' | 'down' | null
   metrics: { er: number; adx: number; slope: number; rangeAtr: number; atr: number; ema20: number }
 }
 
@@ -89,6 +96,19 @@ export function regimeSeries(bars: Bar[], duration: number, params = REGIME_PARA
     width: range.high - range.low,
   } : null
   const previous = [...history].reverse().find(point => point.state !== state)?.state ?? null
+  // Kotak sideways acuan & breakout: bandingkan close terakhir dengan range SEBELUM candle itu,
+  // supaya candle yang menembus tidak ikut memperlebar range-nya sendiri.
+  let box: { low: number; high: number } | null = null
+  const boxOf = (end: number) => {
+    const slice = bars.slice(Math.max(0, end - 11), end + 1)
+    return { low: Math.min(...slice.map(bar => bar.l)), high: Math.max(...slice.map(bar => bar.h)) }
+  }
+  if (state === 'sideways') box = boxOf(bars.length - 2)
+  else if (state === 'transition') {
+    const k = history.map(point => point.state).lastIndexOf('sideways')
+    if (k >= 0 && history.length - 1 - k <= 24) box = boxOf(30 + k - (k === history.length - 1 ? 1 : 0))
+  }
+  const breakout = box ? lastBar.c > box.high ? 'up' as const : lastBar.c < box.low ? 'down' as const : null : null
   const potentialSideways = state === 'transition' && last.strength < params.stay && last.rangeAtr <= params.rangeAtr + 1.5
   const slow = atrSeries(bars, 40).at(-1) || atrNow
   const fast = atrSeries(bars, 7).at(-1) || atrNow
@@ -105,7 +125,7 @@ export function regimeSeries(bars: Bar[], duration: number, params = REGIME_PARA
     : state === 'transition' ? clamp(50 - Math.abs(last.strength - 47) , 20, 50) : last.strength
   return {
     state, strength: last.strength, confidence: Math.round(confidence), since,
-    closedAt: lastBar.t + duration, reasons, range, history, previous, potentialSideways, activity, rangeStats,
+    closedAt: lastBar.t + duration, reasons, range, history, previous, potentialSideways, activity, rangeStats, box, breakout,
     metrics: { er: last.er, adx: last.adx, slope: last.slope, rangeAtr: last.rangeAtr, atr: atr[atr.length - 1], ema20: ema[ema.length - 1] },
   }
 }
@@ -147,6 +167,11 @@ export function regimeVerdict(regime: RegimeResult, price: number, htf: 'bullish
       advice: `Tunggu harga pullback ke ${buy ? 'demand' : 'supply'} M15/M30, lalu cari konfirmasi di M1/M5. ${against ? `D1/H4 masih ${word[htf]} — pakai target pendek.` : htf === regime.state ? 'Searah dengan D1/H4.' : ''}`.trim(),
     }
   }
+  if (regime.breakout && regime.box) {
+    const up = regime.breakout === 'up'
+    const edge = up ? regime.box.high : regime.box.low
+    return { tone: 'warning', title: `Keluar dari sideways ke ${up ? 'atas' : 'bawah'} · ${up ? 'Bullish' : 'Bearish'} belum terkonfirmasi`, advice: `Candle M15 close ${up ? 'di atas' : 'di bawah'} batas range ${edge.toFixed(2)}. Tunggu retest batas itu bertahan sebelum ${up ? 'buy' : 'sell'}.` }
+  }
   if (regime.state === 'sideways') {
     return {
       tone: 'neutral', title: 'Market sideways, wait and see dulu',
@@ -162,11 +187,8 @@ export function regimeVerdict(regime: RegimeResult, price: number, htf: 'bullish
     }
     return { tone: 'warning', title: `Trend ${word[prev]} melemah`, advice: `Momentum ${word[prev]} berkurang. Kurangi ukuran posisi; tunggu trend berlanjut atau berubah jadi sideways.` }
   }
-  if (prev === 'sideways' && regime.range) {
-    const above = price > regime.range.high, below = price < regime.range.low
-    if (above || below) {
-      return { tone: 'warning', title: `Keluar dari sideways ke ${above ? 'atas' : 'bawah'} · ${above ? 'Bullish' : 'Bearish'} belum terkonfirmasi`, advice: `Tunggu retest batas ${above ? 'atas' : 'bawah'} range ${(above ? regime.range.high : regime.range.low).toFixed(2)} yang bertahan sebelum ${above ? 'buy' : 'sell'}.` }
-    }
+  if (prev === 'sideways' && regime.box) {
+    return { tone: 'neutral', title: 'Masih di dalam range · belum breakout', advice: `Range sideways ${regime.box.low.toFixed(2)}–${regime.box.high.toFixed(2)}. Breakout baru sah bila candle M15 close di luar batas lalu retest bertahan.` }
   }
   if (regime.potentialSideways) {
     return { tone: 'neutral', title: 'Potensi sideways, wait and see', advice: 'Tren melemah dan harga mulai berputar di range sempit. Pantau batas atas & bawah range di chart.' }

@@ -5,10 +5,10 @@
 import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, ListChecks, Minus, Send, ShieldAlert, Target } from 'lucide-react'
 import type { MappingModel } from '@/lib/mapping/model'
 import type { StepStatus } from '@/lib/mapping/guide'
-import { regimeLabel } from '@/lib/mapping/regime'
 import { toPips } from '@/lib/mapping/words'
+import { BiasLadder } from './bias-ladder'
 import { DirectionGauge, meterZone } from './meter'
-import { Chip, dirWord, fmt, fomoTone, regimeTone, tfCounts, TONE, wib, zoneAway } from './shared'
+import { Chip, dirWord, regimeText, fmt, fomoTone, regimeTone, tfCounts, TONE, wib, zoneAway } from './shared'
 
 const STEP_BG: Record<StepStatus, string> = { ok: 'bg-emerald-400', warn: 'bg-amber-400', wait: 'bg-white/15', stop: 'bg-red-400' }
 
@@ -24,17 +24,14 @@ function stance(model: MappingModel) {
 }
 
 export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFocusZone: (id: string) => void }) {
-  const { summary, bias, regime, fomo, meter, touch, guide } = model
+  const { summary, dayBias, regime, fomo, meter, touch, guide } = model
   const st = stance(model)
   const tone = TONE[summary.tone]
-  const side = regime?.state === 'bullish' || regime?.state === 'bearish' ? regime.state : bias.direction
+  // Sisi yang dinilai = sisi panduan entry (selalu searah bias hari ini).
+  const side = guide.side === 'sell' ? 'bearish' : guide.side === 'buy' ? 'bullish' : dayBias.direction
   const fomoSide = side === 'bearish' ? fomo?.sell : fomo?.buy
   const counts = tfCounts(model)
   const zone = meterZone(meter)
-  const regimeDir = regime?.state === 'bullish' || regime?.state === 'bearish' ? regime.state : null
-  const contextSub = bias.direction === 'neutral' ? 'Belum ada arah besar yang jelas'
-    : !regimeDir ? `Arah besar ${bias.direction}; M15 belum trending`
-      : regimeDir === bias.direction ? 'Searah dengan M15 ✓' : 'Berlawanan dengan M15 — target pendek'
   return (
     <section aria-label="Kesimpulan market" className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0b100e] p-5 sm:p-6"
       style={{ backgroundImage: `radial-gradient(120% 90% at 0% 0%, ${tone.hex}1f, transparent 55%)`, boxShadow: `inset 0 1px 0 0 ${tone.hex}55` }}>
@@ -57,9 +54,11 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
         <div className="flex flex-col items-center text-center">
           <div className="w-[210px] max-w-full"><DirectionGauge score={meter} /></div>
           <p className="-mt-1 text-sm font-semibold" style={{ color: zone.color }}>{zone.name} <span className="tabular-nums text-white/45">({meter > 0 ? '+' : ''}{meter})</span></p>
-          <p className="mt-1 text-[11px] leading-snug text-white/45">Arah gabungan: kondisi M15 (60%) + {counts.total} timeframe (40%)</p>
+          <p className="mt-1 text-[11px] leading-snug text-white/45">Arah gabungan: bias hari ini 50% · M15 30% · M5/M1 20%</p>
         </div>
       </div>
+
+      {!model.marketClosed && model.regime && <div className="mt-4"><BiasLadder model={model} compact /></div>}
 
       {guide.steps.length > 0 && (
         <a href="#mapping-guide" className="group mt-4 block rounded-xl border border-white/[0.07] bg-white/[0.025] p-3 transition-colors hover:border-white/20 hover:bg-white/[0.045]">
@@ -99,8 +98,8 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
       )}
 
       <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Chip label="Arah besar (D1 + H4)" value={dirWord[bias.direction]} tone={TONE[bias.direction]} sub={contextSub} />
-        <Chip label="Kondisi M15" value={regime ? regimeLabel[regime.state] : 'Menunggu'} tone={regimeTone(regime?.state)}
+        <Chip label="Bias hari ini" value={dirWord[dayBias.direction]} tone={TONE[dayBias.direction]} sub={dayBias.summary} />
+        <Chip label="Kondisi M15" value={regimeText(regime)} tone={regimeTone(regime?.state)}
           sub={regime ? `Sejak ${wib(regime.since + 900_000)} · yakin ${regime.confidence}%` : undefined} />
         <Chip label={`Risiko mengejar ${side === 'bearish' ? 'sell' : 'buy'}`} value={fomoSide ? fomoSide.verdict : '—'} tone={fomoTone(fomoSide)}
           sub={fomoSide ? fomoSide.explain : 'Menunggu candle M5/M15'} />

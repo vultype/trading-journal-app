@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { closedBars, TF_MS, type Bar } from '../src/lib/mapping/core'
 import { detectZones, rankZones } from '../src/lib/mapping/zones'
 import { regimeSeries, regimeVerdict } from '../src/lib/mapping/regime'
-import { alignment, dominantBias, readTimeframe } from '../src/lib/mapping/trend'
+import { alignment, dayBias, dominantBias, readTimeframe } from '../src/lib/mapping/trend'
 import { fomoRisk } from '../src/lib/mapping/fomo'
 import { marketSummary } from '../src/lib/mapping/summary'
 import { normalizeDaily } from '../src/lib/terminal-market-data'
@@ -167,7 +167,7 @@ test('panduan entry: candle penolakan, checklist, dan rencana R:R', async () => 
   const zones = rankZones({ M15: [{ ...base, id: 'd', tf: 'M15', kind: 'demand' }, { ...base, id: 's', tf: 'M15', kind: 'supply', low: 190, high: 192, proximal: 190, distal: 192 }] }, 179.5, 1.4)
   const input = {
     price: 179.5, fresh: true, marketClosed: false, news: null,
-    bias: { direction: 'bullish' as const, strength: 'kuat' as const, basis: [], reasons: [] },
+    dayBias: dayBias(null, null, null, 179.5, 170),
     regime, verdictTone: 'bullish' as const, zones, fomo: null, reads: [], m1: [], m5: [], levels: null, atr: 2, cost: 0.2,
   }
   const guide = entryGuide(input)
@@ -178,4 +178,38 @@ test('panduan entry: candle penolakan, checklist, dan rencana R:R', async () => 
   assert.ok(guide.plan!.targets[0].price > guide.plan!.entry && guide.plan!.targets[0].rr >= 0.8)
   assert.equal(entryGuide({ ...input, news: { title: 'CPI' } }).state, 'blocked')
   assert.equal(entryGuide({ ...input, marketClosed: true }).state, 'idle')
+})
+
+test('bias hari ini: gabungan D1/H4/H1/Pivot', () => {
+  const read = (direction: 'bullish' | 'bearish' | 'neutral') => ({ direction }) as Parameters<typeof dayBias>[0]
+  assert.equal(dayBias(read('bullish'), read('bullish'), read('neutral'), 10, 9).direction, 'bullish')
+  assert.equal(dayBias(read('bullish'), read('bullish'), read('neutral'), 10, 9).strength, 'kuat')
+  assert.equal(dayBias(read('neutral'), read('neutral'), read('bearish'), 10, 9).direction, 'neutral', 'H1 & pivot saling meniadakan')
+  assert.equal(dayBias(null, read('bearish'), read('neutral'), 8, 9).direction, 'bearish')
+})
+
+test('panduan entry tidak pernah melawan bias hari ini (kasus range-top, M1 naik)', async () => {
+  const { entryGuide } = await import('../src/lib/mapping/guide')
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const raw = regimeSeries(trend, M15)!
+  // M15 transisi, range 3736–3775, harga di atap range (3771), M1 & M5 naik, bias hari ini bullish.
+  const regime = { ...raw, state: 'transition' as const, previous: 'sideways' as const, potentialSideways: true, range: { low: 3736.65, high: 3775.12 }, box: { low: 3736.65, high: 3775.12 }, breakout: null, activity: 1 }
+  const bull = { direction: 'bullish', score: 3, strength: 'sedang', parts: [], summary: 'H4 bullish, harga di atas Pivot' } as const
+  const up = [{ tf: 'M5', direction: 'bullish' }, { tf: 'M1', direction: 'bullish' }] as unknown as Parameters<typeof entryGuide>[0]['reads']
+  const input = { price: 3771.4, fresh: true, marketClosed: false, news: null, dayBias: { ...bull, parts: [] }, regime, verdictTone: 'neutral' as const, zones: [], fomo: null, reads: up, m1: [], m5: [], levels: null, atr: 4, cost: 0.3 }
+  const g = entryGuide(input)
+  assert.equal(g.side, 'buy', 'bias bullish → hanya buy')
+  assert.equal(g.mode, 'breakout')
+  assert.match(g.story.headline, /tunggu breakout/)
+  assert.doesNotMatch(g.steps.find(s => s.key === 'entry-tf')!.detail, /bearish/)
+  // Setelah candle M15 close di atas range → buy saat retest.
+  const broke = entryGuide({ ...input, regime: { ...regime, breakout: 'up' as const }, price: 3777 })
+  assert.match(broke.story.headline, /retest/)
+  // Bias bearish + breakout ke atas → tunggu, bukan buy.
+  const against = entryGuide({ ...input, dayBias: { ...bull, direction: 'bearish', score: -3, parts: [] }, regime: { ...regime, breakout: 'up' as const } })
+  assert.equal(against.side, 'wait')
+  // Bias netral, tengah range → tunggu ke tepi.
+  const mid = entryGuide({ ...input, dayBias: { ...bull, direction: 'neutral', score: 0, parts: [] }, price: 3755 })
+  assert.equal(mid.side, 'wait')
+  assert.equal(mid.mode, 'range')
 })

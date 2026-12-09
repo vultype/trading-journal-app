@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 import type { Direction } from '@/lib/mapping/core'
 import type { FomoSide } from '@/lib/mapping/fomo'
 import type { MappingModel } from '@/lib/mapping/model'
-import type { RegimeState } from '@/lib/mapping/regime'
+import { regimeLabel, type RegimeState } from '@/lib/mapping/regime'
 import type { RankedZone } from '@/lib/mapping/zones'
 import { pipsText } from '@/lib/mapping/words'
 
@@ -50,4 +50,10 @@ export function PriceMarker({ price }: { price: number }): ReactNode {
       <span className="h-px flex-1 bg-primary/40" /> Harga sekarang {fmt(price)} <span className="h-px flex-1 bg-primary/40" />
     </div>
   )
+}
+
+/** Label kondisi M15 + breakout yang belum terkonfirmasi state-nya (mis. "Sideways → breakout atas"). */
+export function regimeText(regime: { state: RegimeState; breakout?: 'up' | 'down' | null } | null | undefined) {
+  if (!regime) return 'Menunggu'
+  return regimeLabel[regime.state] + (regime.breakout ? ` → breakout ${regime.breakout === 'up' ? 'atas' : 'bawah'}` : '')
 }
