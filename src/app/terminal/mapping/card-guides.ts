@@ -95,15 +95,17 @@ export const GUIDES = {
     ],
   },
   regime: {
-    what: 'Kondisi market M15: trending bullish / bearish, sideways, atau transisi.',
+    what: 'Kondisi market M15: bullish, bearish, sideways, atau transisi (condong naik / turun / netral).',
     read: [
-      'Grafik kekuatan tren: di atas garis 60 = cukup kuat untuk trending, di bawah 35 = sideways.',
-      'Warna latar = status per candle. Riwayat di bawah = urutan status dan lamanya.',
-      'Aktivitas < 70% = market sepi.',
+      'Tiap baris = satu status. Bar horizontal = kapan dan berapa lama status itu terjadi; kanan = paling baru.',
+      'Bar bergaris putih = status sekarang. Angka kanan = total lama status itu dalam 12 jam.',
+      'Transisi bullish/bearish = belum trending, tapi rata-rata 20 candle condong naik/turun.',
+      'Kekuatan tren: ≥ 60 masuk trending, < 45 tren melemah, < 35 sideways.',
     ],
     use: [
-      'Trending → ikut tren saat pullback. Sideways → main di tepi range. Transisi → tunggu.',
-      'Perhatikan kekuatan mendekati 60: calon tren baru. Turun di bawah 45 saat trending = tren melemah.',
+      'Bullish/Bearish → ikut tren saat pullback. Sideways → main di tepi range.',
+      'Transisi bullish → utamakan buy di demand; transisi bearish → utamakan sell di supply. Jangan kejar.',
+      'Bar sering pindah baris = market tidak stabil: kecilkan lot atau tunggu.',
     ],
   },
   fomo: {

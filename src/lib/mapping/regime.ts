@@ -17,7 +17,8 @@ import { adxSeries, atrSeries, clamp, efficiencyAt, emaSeries, type Bar } from '
 
 import { move, usd } from './words'
 export type RegimeState = 'bullish' | 'bearish' | 'sideways' | 'transition'
-export type RegimePoint = { t: number; state: RegimeState; strength: number }
+/** slope = kemiringan EMA20 (5 candle) dalam satuan ATR; dipakai untuk arah condong saat transisi. */
+export type RegimePoint = { t: number; state: RegimeState; strength: number; slope?: number }
 export type RegimeResult = {
   state: RegimeState
   strength: number
@@ -79,7 +80,7 @@ export function regimeSeries(bars: Bar[], duration: number, params = REGIME_PARA
       const needed = (raw === 'bullish' || raw === 'bearish') && strength >= params.fast ? 1 : params.confirm
       if (pendingCount >= needed) { state = raw; since = bars[i].t; pending = null; pendingCount = 0 }
     }
-    history.push({ t: bars[i].t, state, strength })
+    history.push({ t: bars[i].t, state, strength, slope: Math.round(slope * 100) / 100 })
     last = { er, adx: adx[i], slope, rangeAtr, strength }
   }
 

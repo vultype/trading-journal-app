@@ -307,66 +307,104 @@ export function StatusDot({ state }: { state: 'live' | 'delayed' | 'closed' | 'e
   )
 }
 
-// ───────────────────────── Riwayat regime (mudah dianalisa) ─────────────────────────
-const STATE_FILL: Record<RegimeState, string> = { bullish: 'rgba(52,211,153,0.16)', bearish: 'rgba(248,113,113,0.16)', sideways: 'rgba(251,191,36,0.14)', transition: 'rgba(255,255,255,0.03)' }
+// ───────────────────────── Riwayat regime: bar horizontal per jalur status ─────────────────────────
+type Lane = 'bullish' | 'trans-up' | 'trans-flat' | 'sideways' | 'trans-down' | 'bearish'
+const LANES: { key: Lane; label: string; bar: string; text: string }[] = [
+  { key: 'bullish', label: 'Bullish', bar: 'bg-emerald-400', text: 'text-emerald-300' },
+  { key: 'trans-up', label: 'Transisi bullish', bar: 'bg-emerald-400/40', text: 'text-emerald-200/80' },
+  { key: 'trans-flat', label: 'Transisi netral', bar: 'bg-white/30', text: 'text-white/60' },
+  { key: 'sideways', label: 'Sideways', bar: 'bg-amber-400', text: 'text-amber-300' },
+  { key: 'trans-down', label: 'Transisi bearish', bar: 'bg-red-400/40', text: 'text-red-200/80' },
+  { key: 'bearish', label: 'Bearish', bar: 'bg-red-400', text: 'text-red-300' },
+]
+const LANE_META = Object.fromEntries(LANES.map(lane => [lane.key, lane])) as Record<Lane, (typeof LANES)[number]>
+const STEP = 900_000
 const durText = (ms: number) => { const m = Math.round(ms / 60_000); return m < 60 ? `${m} m` : `${Math.floor(m / 60)} j${m % 60 ? ` ${m % 60} m` : ''}` }
+
+function laneOf(state: RegimeState, slope = 0): Lane {
+  if (state !== 'transition') return state
+  return slope >= 0.15 ? 'trans-up' : slope <= -0.15 ? 'trans-down' : 'trans-flat'
+}
 
 function RegimeTimeline({ regime }: { regime: NonNullable<MappingModel['regime']> }) {
   const points = regime.history.slice(-48)
   if (points.length < 2) return null
   const n = points.length
-  const xAt = (i: number) => (i / (n - 1)) * 100
-  const yAt = (v: number) => 100 - Math.max(0, Math.min(100, v))
-  const line = points.map((p, i) => `${xAt(i)},${yAt(p.strength)}`).join(' ')
-  // Segmen = status berurutan yang sama.
-  const segments: { state: RegimeState; from: number; to: number; start: number; end: number }[] = []
-  points.forEach((p, i) => {
-    const last = segments.at(-1)
-    if (last && last.state === p.state) { last.to = i; last.end = p.t + 900_000 }
-    else segments.push({ state: p.state, from: i, to: i, start: p.t, end: p.t + 900_000 })
-  })
+  const start = points[0].t
+  const end = points[n - 1].t + STEP
+  const span = end - start
+  // Segmen = candle berurutan di jalur yang sama; segmen transisi 1 candle digabung ke sebelumnya agar tidak berkedip.
+  const segs: { lane: Lane; start: number; end: number; strength: number[] }[] = []
+  for (const p of points) {
+    const lane = laneOf(p.state, p.slope)
+    const last = segs.at(-1)
+    if (last && last.lane === lane) { last.end = p.t + STEP; last.strength.push(p.strength) }
+    else segs.push({ lane, start: p.t, end: p.t + STEP, strength: [p.strength] })
+  }
+  for (let i = segs.length - 2; i >= 1; i--) {
+    const seg = segs[i]
+    if (seg.end - seg.start <= STEP && seg.lane.startsWith('trans') && segs[i - 1].lane.startsWith('trans')) {
+      segs[i - 1].end = seg.end; segs[i - 1].strength.push(...seg.strength); segs.splice(i, 1)
+    }
+  }
+  for (let i = segs.length - 1; i >= 1; i--) if (segs[i].lane === segs[i - 1].lane) { segs[i - 1].end = segs[i].end; segs[i - 1].strength.push(...segs[i].strength); segs.splice(i, 1) }
+
+  const totals = Object.fromEntries(LANES.map(l => [l.key, 0])) as Record<Lane, number>
+  segs.forEach(seg => { totals[seg.lane] += seg.end - seg.start })
+  const current = segs[segs.length - 1]
+  const cur = LANE_META[current.lane]
   const now = points[n - 1].strength
-  const gap = 60 - now
   const trend = now - points[Math.max(0, n - 5)].strength
-  const read = regime.state === 'bullish' || regime.state === 'bearish'
-    ? now >= 60 ? `Kekuatan ${now} — tren kuat (di atas 60).` : now >= 45 ? `Kekuatan ${now} — tren masih bertahan, tapi di bawah 60. Turun di bawah 45 = tren melemah.` : `Kekuatan ${now} — tren melemah (di bawah 45).`
-    : now >= 60 ? `Kekuatan ${now} sudah di atas 60 — calon tren baru, butuh konfirmasi 3 candle.`
-      : now < 35 ? `Kekuatan ${now} — di zona sideways (di bawah 35). Perlu naik ${gap} poin untuk trending.`
-        : `Kekuatan ${now} — di antara sideways (35) dan trending (60). Perlu naik ${gap} poin untuk trending.`
+  const ticks = [0, 0.5, 1].map(f => start + f * span)
+  const read = current.lane === 'bullish' || current.lane === 'bearish'
+    ? now >= 60 ? 'Tren kuat — ikut arah saat pullback ke zona.' : now >= 45 ? 'Tren masih berlaku tapi melemah — target lebih pendek.' : 'Tren hampir habis — waspada berubah jadi transisi.'
+    : current.lane === 'sideways' ? 'Main di tepi range: buy dekat batas bawah, sell dekat batas atas.'
+      : current.lane === 'trans-up' ? `Condong naik tapi belum trending (perlu kekuatan ≥ 60, sekarang ${now}). Utamakan buy di demand, jangan kejar.`
+        : current.lane === 'trans-down' ? `Condong turun tapi belum trending (perlu kekuatan ≥ 60, sekarang ${now}). Utamakan sell di supply, jangan kejar.`
+          : 'Tanpa arah jelas — tunggu, atau scalp tipis di tepi zona.'
   return (
     <div className="mt-4">
-      <div className="flex items-baseline justify-between gap-2">
-        <p className="text-[11px] font-semibold text-white/60">Kekuatan tren · 12 jam terakhir (48 candle M15)</p>
-        <p className={`text-[11px] font-semibold tabular-nums ${trend > 3 ? 'text-emerald-300' : trend < -3 ? 'text-red-300' : 'text-white/50'}`}>{trend > 3 ? '▲ menguat' : trend < -3 ? '▼ melemah' : '→ datar'} ({trend >= 0 ? '+' : ''}{trend} dalam 1 jam)</p>
+      <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.07] bg-white/[0.025] px-3 py-2.5`}>
+        <div>
+          <p className="text-[11px] text-white/45">Sekarang</p>
+          <p className={`text-sm font-semibold ${cur.text}`}>{cur.label} <span className="font-normal text-white/50">· sejak {wib(current.start)} ({durText(current.end - current.start)})</span></p>
+        </div>
+        <div className="text-right">
+          <p className="text-[11px] text-white/45">Kekuatan tren</p>
+          <p className="text-sm font-semibold tabular-nums text-white/85">{now}<span className={`ml-1.5 text-[11px] ${trend > 3 ? 'text-emerald-300' : trend < -3 ? 'text-red-300' : 'text-white/45'}`}>{trend > 3 ? '▲' : trend < -3 ? '▼' : '→'} {trend >= 0 ? '+' : ''}{trend}/1 j</span></p>
+        </div>
+        <p className="w-full text-xs leading-relaxed text-white/65">{read}</p>
       </div>
-      <div className="relative mt-2 h-28 rounded-lg border border-white/[0.06] bg-black/20">
-        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full" role="img" aria-label={read}>
-          {segments.map(seg => <rect key={seg.start} x={xAt(Math.max(0, seg.from - 0.5))} width={xAt(Math.min(n - 1, seg.to + 0.5)) - xAt(Math.max(0, seg.from - 0.5))} y="0" height="100" fill={STATE_FILL[seg.state]} />)}
-          <line x1="0" x2="100" y1={yAt(60)} y2={yAt(60)} stroke="rgba(52,211,153,0.55)" strokeDasharray="1.5 1.5" vectorEffect="non-scaling-stroke" />
-          <line x1="0" x2="100" y1={yAt(35)} y2={yAt(35)} stroke="rgba(251,191,36,0.55)" strokeDasharray="1.5 1.5" vectorEffect="non-scaling-stroke" />
-          <polyline points={line} fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-        </svg>
-        <span className="absolute right-1.5 -translate-y-full text-[9px] font-semibold text-emerald-300/80" style={{ top: `${yAt(60)}%` }}>60 · trending</span>
-        <span className="absolute right-1.5 translate-y-0.5 text-[9px] font-semibold text-amber-300/80" style={{ top: `${yAt(35)}%` }}>35 · sideways</span>
-        <span className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b100e] bg-white" style={{ left: '100%', top: `${yAt(now)}%` }} />
+
+      <p className="mt-3 text-[11px] font-semibold text-white/60">Riwayat status · 12 jam terakhir (48 candle M15)</p>
+      <div className="mt-2 space-y-1" role="img" aria-label={`Riwayat regime M15. Sekarang ${cur.label}.`}>
+        {LANES.map(lane => (
+          <div key={lane.key} className="grid grid-cols-[96px_minmax(0,1fr)_52px] items-center gap-2">
+            <span className={`truncate text-[11px] font-medium ${totals[lane.key] ? lane.text : 'text-white/25'}`}>{lane.label}</span>
+            <div className="relative h-5 rounded bg-white/[0.035]">
+              {[0.25, 0.5, 0.75].map(f => <span key={f} aria-hidden="true" className="absolute inset-y-0 w-px bg-white/[0.05]" style={{ left: `${f * 100}%` }} />)}
+              {segs.filter(seg => seg.lane === lane.key).map(seg => {
+                const avg = Math.round(seg.strength.reduce((a, b) => a + b, 0) / seg.strength.length)
+                const isCur = seg === current
+                return (
+                  <span key={seg.start} title={`${lane.label} · ${wib(seg.start)}–${wib(seg.end)} (${durText(seg.end - seg.start)}) · kekuatan rata-rata ${avg}`}
+                    className={`absolute inset-y-0.5 rounded-[3px] ${lane.bar} ${isCur ? 'ring-2 ring-white/70' : ''}`}
+                    style={{ left: `${((seg.start - start) / span) * 100}%`, width: `max(3px, ${((seg.end - seg.start) / span) * 100}%)` }} />
+                )
+              })}
+            </div>
+            <span className="whitespace-nowrap text-right text-[10px] tabular-nums text-white/45">{totals[lane.key] ? durText(totals[lane.key]) : '—'}</span>
+          </div>
+        ))}
+        <div className="grid grid-cols-[96px_minmax(0,1fr)_52px] gap-2">
+          <span />
+          <div className="relative h-4 text-[10px] tabular-nums text-white/35">
+            {ticks.map((t, i) => <span key={t} className={`absolute top-0.5 whitespace-nowrap ${i === 0 ? '' : i === ticks.length - 1 ? '-translate-x-full' : '-translate-x-1/2'}`} style={{ left: `${(i / (ticks.length - 1)) * 100}%` }}>{wib(t)}</span>)}
+          </div>
+          <span className="text-right text-[10px] text-white/30">total</span>
+        </div>
       </div>
-      <div className="mt-1 flex justify-between text-[10px] tabular-nums text-white/35"><span>{wib(points[0].t)}</span><span>{wib(points[Math.floor(n / 2)].t)}</span><span>{wib(points[n - 1].t + 900_000)}</span></div>
-      <p className="mt-2 text-xs leading-relaxed text-white/70">{read}</p>
-      <p className="mt-3 text-[11px] font-semibold text-white/60">Riwayat status</p>
-      <ol className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
-        {segments.slice(-6).map((seg, i, list) => {
-          const current = i === list.length - 1
-          return (
-            <li key={seg.start} className="flex items-center gap-1.5">
-              <span className={`rounded-lg px-2 py-1 ring-1 ring-inset ${regimeTone(seg.state).soft} ${current ? 'ring-2' : 'opacity-80'}`}>
-                <b className="font-semibold">{regimeLabel[seg.state]}</b>
-                <span className="ml-1 tabular-nums opacity-75">{wib(seg.start)} · {durText(seg.end - seg.start)}{current ? ' · sekarang' : ''}</span>
-              </span>
-              {!current && <span aria-hidden="true" className="text-white/25">→</span>}
-            </li>
-          )
-        })}
-      </ol>
+      <p className="mt-1 text-[10px] leading-relaxed text-white/40">Bar = lamanya tiap status (geser ke kanan = makin baru, garis putih = sekarang). Transisi bullish/bearish = belum trending tapi rata-rata 20 candle condong naik/turun. Arahkan kursor ke bar untuk jam & kekuatan.</p>
     </div>
   )
 }
