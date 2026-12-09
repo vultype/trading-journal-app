@@ -3,34 +3,20 @@
 // Kartu-kartu halaman Mapping. Gaya mengikuti panel Terminal Datalitiq:
 // latar #0b100e, border putih 7%, sudut 2xl, aksen emerald; warna hanya untuk
 // arti (hijau = bullish/demand, merah = bearish/supply, amber = peringatan).
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, CalendarClock, ChevronDown, Crosshair, Flame, Layers, Maximize2, Minimize2, Minus, Radio, Send, Target, Waves } from 'lucide-react'
+import { ChevronDown, Flame, Layers, Maximize2, Minimize2, Waves } from 'lucide-react'
 import { useMemo, type ReactNode } from 'react'
-import type { Bar, Direction, MapTF } from '@/lib/mapping/core'
+import type { Bar } from '@/lib/mapping/core'
 import type { FomoSide } from '@/lib/mapping/fomo'
 import type { MappingModel } from '@/lib/mapping/model'
 import { regimeLabel, type RegimeState } from '@/lib/mapping/regime'
 import type { RankedZone } from '@/lib/mapping/zones'
-import { formatXauPips } from '@/lib/xau-pips'
-import { move, signedUsd, usd } from '@/lib/mapping/words'
+import { usd } from '@/lib/mapping/words'
 import { STRENGTH_MEANING, strengthWhy } from '@/lib/mapping/zones'
-import type { TfRead } from '@/lib/mapping/trend'
-import { structureWord } from '@/lib/mapping/trend'
-import { DirectionGauge, meterZone } from './meter'
 import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
 
-export const fmt = (value: number) => value.toFixed(2)
-const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
-const dayClock = new Intl.DateTimeFormat('id-ID', { weekday: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
-export const wib = (t: number) => `${clock.format(t)} WIB`
+import { fmt, PriceMarker, regimeTone, TONE, wib, zoneAway } from './shared'
 
-export const TONE = {
-  bullish: { text: 'text-emerald-300', soft: 'bg-emerald-400/10 text-emerald-300 ring-emerald-400/25', bar: 'bg-emerald-400', hex: '#34d399' },
-  bearish: { text: 'text-red-300', soft: 'bg-red-400/10 text-red-300 ring-red-400/25', bar: 'bg-red-400', hex: '#f87171' },
-  neutral: { text: 'text-white/75', soft: 'bg-white/[0.06] text-white/70 ring-white/10', bar: 'bg-white/40', hex: '#a3a3a3' },
-  warning: { text: 'text-amber-300', soft: 'bg-amber-400/10 text-amber-300 ring-amber-400/25', bar: 'bg-amber-400', hex: '#fbbf24' },
-} as const
-const dirWord: Record<Direction, string> = { bullish: 'Bullish', bearish: 'Bearish', neutral: 'Netral' }
-const regimeTone = (state: RegimeState | null | undefined) => state === 'bullish' ? TONE.bullish : state === 'bearish' ? TONE.bearish : state === 'sideways' ? TONE.warning : TONE.neutral
+export { fmt, wib, TONE } from './shared'
 
 export function Panel({ title, icon: Icon, right, children, className = '', id, info }: { title: string; icon: React.ElementType; right?: ReactNode; children: ReactNode; className?: string; id?: string; info?: string }) {
   return (
@@ -57,200 +43,6 @@ export function Hint({ text }: { text: string }) {
         {text}
       </span>
     </span>
-  )
-}
-
-function Chip({ label, value, tone, sub }: { label: string; value: string; tone: { soft: string }; sub?: string }) {
-  return (
-    <div className="min-w-0 rounded-xl border border-white/[0.06] bg-white/[0.025] px-3 py-2.5">
-      <p className="text-[11px] text-white/50">{label}</p>
-      <p className={`mt-1 inline-flex max-w-full items-center rounded-md px-1.5 py-0.5 text-[13px] font-semibold ring-1 ring-inset ${tone.soft}`}>{value}</p>
-      {sub && <p className="mt-1 text-[11px] leading-snug text-white/55">{sub}</p>}
-    </div>
-  )
-}
-
-const fomoTone = (side: FomoSide | null | undefined) => !side ? TONE.neutral : side.level === 'Tinggi' ? TONE.warning : side.level === 'Sedang' ? TONE.neutral : TONE.bullish
-const zoneAway = (zone: RankedZone) => zone.distance === 0 ? 'Harga di dalam zona' : `${move(zone.distance)} dari harga`
-
-/** Hitung TF naik/turun/datar untuk kalimat keselarasan yang mudah dibaca. */
-function tfCounts(model: MappingModel) {
-  const up = model.reads.filter(read => read.direction === 'bullish')
-  const down = model.reads.filter(read => read.direction === 'bearish')
-  const flat = model.reads.length - up.length - down.length
-  const total = model.reads.length
-  const label = !total ? 'Menunggu data' : up.length >= total * 0.6 ? 'Mayoritas naik' : down.length >= total * 0.6 ? 'Mayoritas turun' : 'Campur — belum kompak'
-  return { up, down, flat, total, label }
-}
-
-// ───────────────────────── Ringkasan ─────────────────────────
-export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFocusZone: (id: string) => void }) {
-  const { summary, bias, regime, fomo, meter, touch } = model
-  const tone = TONE[summary.tone]
-  const DirIcon = summary.tone === 'bullish' ? ArrowUpRight : summary.tone === 'bearish' ? ArrowDownRight : summary.tone === 'warning' ? AlertTriangle : Minus
-  const side = regime?.state === 'bullish' || regime?.state === 'bearish' ? regime.state : bias.direction
-  const fomoSide = side === 'bearish' ? fomo?.sell : fomo?.buy
-  const counts = tfCounts(model)
-  const zone = meterZone(meter)
-  const regimeDir = regime?.state === 'bullish' || regime?.state === 'bearish' ? regime.state : null
-  const contextSub = bias.direction === 'neutral' ? 'Belum ada arah besar yang jelas'
-    : !regimeDir ? `Arah besar ${bias.direction === 'bullish' ? 'naik' : 'turun'}; M15 belum trending`
-      : regimeDir === bias.direction ? 'Searah dengan M15 ✓' : 'Berlawanan dengan M15 — target pendek'
-  return (
-    <section aria-label="Kesimpulan market" className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0b100e] p-5 sm:p-6"
-      style={{ backgroundImage: `radial-gradient(120% 90% at 0% 0%, ${tone.hex}1f, transparent 55%)`, boxShadow: `inset 0 1px 0 0 ${tone.hex}55` }}>
-      <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
-        <div className="min-w-0">
-          <p className="flex items-center gap-2 text-[11px] font-medium uppercase tracking-wider text-white/45">
-            <Target size={12} aria-hidden="true" /> Kesimpulan untuk scalping
-          </p>
-          <h2 role="status" className={`mt-2 flex items-start gap-2 text-2xl font-semibold leading-tight tracking-tight sm:text-[28px] ${tone.text}`}>
-            <DirIcon size={26} aria-hidden="true" className="mt-0.5 shrink-0" />{summary.headline}
-          </h2>
-          <p className="mt-2 max-w-2xl text-[15px] leading-relaxed text-white/80">{summary.action}</p>
-          {touch && (
-            <p className={`mt-3 inline-flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-semibold ring-1 ring-inset ${TONE[touch.direction].soft}`}>
-              <Send size={12} aria-hidden="true" /> Harga menyentuh zona {touch.direction === 'bullish' ? 'buy' : 'sell'} searah — notifikasi Telegram dikirim
-            </p>
-          )}
-        </div>
-        <div className="flex flex-col items-center text-center">
-          <div className="w-[210px] max-w-full"><DirectionGauge score={meter} /></div>
-          <p className="-mt-1 text-sm font-semibold" style={{ color: zone.color }}>{zone.name} <span className="tabular-nums text-white/45">({meter > 0 ? '+' : ''}{meter})</span></p>
-          <p className="mt-1 text-[11px] leading-snug text-white/45">Arah gabungan: kondisi M15 (60%) + {counts.total} timeframe (40%)</p>
-        </div>
-      </div>
-
-      {summary.watch.length > 0 && (
-        <div className="mt-4">
-          <p className="mb-1.5 text-[11px] font-semibold text-white/55">Zona yang dipantau</p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {summary.watch.map(item => {
-              const demand = item.zone.kind === 'demand'
-              return (
-                <button key={item.zone.id} type="button" onClick={() => onFocusZone(item.zone.id)}
-                  className={`group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${demand ? 'border-emerald-400/25 bg-emerald-400/[0.05] hover:bg-emerald-400/[0.1]' : 'border-red-400/25 bg-red-400/[0.05] hover:bg-red-400/[0.1]'}`}>
-                  <span className="min-w-0">
-                    <span className={`block text-[11px] font-semibold ${demand ? 'text-emerald-300' : 'text-red-300'}`}>{item.role} · {item.zone.label}</span>
-                    <span className="block text-[15px] font-semibold tabular-nums text-white">{fmt(item.zone.low)} – {fmt(item.zone.high)}</span>
-                    <span className="block text-[11px] text-white/55">{zoneAway(item.zone)} · {item.zone.strengthLabel.toLowerCase()} · batal bila close {demand ? '<' : '>'} {fmt(item.zone.distal)}</span>
-                  </span>
-                  <Crosshair size={16} aria-hidden="true" className="shrink-0 text-white/40 group-hover:text-primary" />
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
-      <div className="mt-5 grid grid-cols-2 gap-2 lg:grid-cols-4">
-        <Chip label="Arah besar (D1 + H4)" value={dirWord[bias.direction]} tone={TONE[bias.direction]} sub={contextSub} />
-        <Chip label="Kondisi M15" value={regime ? regimeLabel[regime.state] : 'Menunggu'} tone={regimeTone(regime?.state)}
-          sub={regime ? `Sejak ${wib(regime.since + 900_000)} · yakin ${regime.confidence}%` : undefined} />
-        <Chip label={`Risiko mengejar ${side === 'bearish' ? 'sell' : 'buy'}`} value={fomoSide ? fomoSide.verdict : '—'} tone={fomoTone(fomoSide)}
-          sub={fomoSide ? fomoSide.explain : 'Menunggu candle M5/M15'} />
-        <Chip label={`Keselarasan ${counts.total} timeframe`} value={counts.label}
-          tone={counts.label === 'Mayoritas naik' ? TONE.bullish : counts.label === 'Mayoritas turun' ? TONE.bearish : TONE.neutral}
-          sub={`${counts.up.length} naik · ${counts.down.length} turun · ${counts.flat} datar`} />
-      </div>
-      {summary.reasons.length > 0 && (
-        <details className="group mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02]">
-          <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 px-3 text-xs font-semibold text-white/70 hover:text-white [&::-webkit-details-marker]:hidden">
-            Kenapa kesimpulan ini? <ChevronDown size={14} aria-hidden="true" className="transition-transform group-open:rotate-180" />
-          </summary>
-          <ul className="space-y-1.5 border-t border-white/[0.06] px-3 py-3 text-xs leading-relaxed text-white/70">
-            {summary.reasons.map(reason => <li key={reason} className="flex gap-2"><span aria-hidden="true" className="mt-1.5 size-1 shrink-0 rounded-full bg-white/40" />{reason}</li>)}
-          </ul>
-        </details>
-      )}
-    </section>
-  )
-}
-
-// ───────────────────────── Level kunci & news ─────────────────────────
-type LevelRow = { key: string; name: string; meaning: string; value: number; kind: 'res' | 'mid' | 'sup' }
-
-export function LevelsCard({ model, now }: { model: MappingModel; now: number }) {
-  const { levels, price, nextNews, news } = model
-  const rows: LevelRow[] = levels ? [
-    { key: 'pdh', name: 'High kemarin', meaning: 'Puncak kemarin — sering jadi resisten', value: levels.pdh, kind: 'res' },
-    { key: 'r1', name: 'R1', meaning: 'Resisten / target atas hari ini', value: levels.r1, kind: 'res' },
-    { key: 'pivot', name: 'Pivot', meaning: 'Garis tengah hari ini', value: levels.pivot, kind: 'mid' },
-    { key: 'pdc', name: 'Close kemarin', meaning: 'Harga penutupan kemarin', value: levels.pdc, kind: 'mid' },
-    { key: 's1', name: 'S1', meaning: 'Support / target bawah hari ini', value: levels.s1, kind: 'sup' },
-    { key: 'pdl', name: 'Low kemarin', meaning: 'Dasar kemarin — sering jadi support', value: levels.pdl, kind: 'sup' },
-  ] : []
-  const sorted = [...rows].sort((a, b) => b.value - a.value)
-  const above = price ? sorted.filter(row => row.value > price) : []
-  const below = price ? sorted.filter(row => row.value <= price) : []
-  const nearUp = above.at(-1) ?? null, nearDown = below[0] ?? null
-  const rangeReady = levels && Number.isFinite(levels.todayHigh) && Number.isFinite(levels.todayLow) && levels.todayHigh > levels.todayLow && price
-  const rangePos = rangeReady ? Math.min(100, Math.max(0, (price! - levels!.todayLow) / (levels!.todayHigh - levels!.todayLow) * 100)) : null
-  const minutes = nextNews ? Math.round((nextNews.time - now) / 60_000) : null
-  const lean = levels && price ? (price > levels.pivot ? 'bullish' : 'bearish') : null
-  const color = (kind: LevelRow['kind']) => kind === 'res' ? 'text-red-300' : kind === 'sup' ? 'text-emerald-300' : 'text-white/80'
-  return (
-    <Panel title="Level kunci hari ini" icon={Layers}
-      info="Dihitung dari candle harian kemarin. Level di atas harga = calon resisten (tempat harga bisa tertahan turun), di bawah harga = calon support (tempat harga bisa memantul). Pivot = (High + Low + Close kemarin) / 3.">
-      {levels && price ? (
-        <>
-          <div className={`rounded-xl px-3 py-2.5 text-xs leading-relaxed ring-1 ring-inset ${lean === 'bullish' ? TONE.bullish.soft : TONE.bearish.soft}`}>
-            <p className="font-semibold">Harga {lean === 'bullish' ? 'di atas' : 'di bawah'} Pivot → hari ini condong {lean === 'bullish' ? 'naik (buyer unggul)' : 'turun (seller unggul)'}</p>
-            <p className="mt-0.5 text-white/70">
-              {nearUp ? <>Resisten terdekat <b className="tabular-nums text-red-200">{nearUp.name} {fmt(nearUp.value)}</b> ({usd(nearUp.value - price)} lagi)</> : 'Harga di atas semua level kemarin'}
-              {' · '}
-              {nearDown ? <>support terdekat <b className="tabular-nums text-emerald-200">{nearDown.name} {fmt(nearDown.value)}</b> ({usd(price - nearDown.value)} di bawah)</> : 'harga di bawah semua level kemarin'}
-            </p>
-          </div>
-          <ul className="mt-3 space-y-0.5 text-[13px]">
-            {above.map(row => <LevelLine key={row.key} row={row} price={price} color={color(row.kind)} near={row === nearUp} />)}
-            <li><PriceMarker price={price} /></li>
-            {below.map(row => <LevelLine key={row.key} row={row} price={price} color={color(row.kind)} near={row === nearDown} />)}
-          </ul>
-        </>
-      ) : <p className="text-sm text-white/50">Menunggu candle D1…</p>}
-      {rangePos !== null && levels && (
-        <div className="mt-4">
-          <p className="mb-1 text-[11px] font-semibold text-white/55">Posisi harga di gerakan hari ini</p>
-          <div className="flex justify-between text-[11px] tabular-nums text-white/45"><span>Low {fmt(levels.todayLow)}</span><span>High {fmt(levels.todayHigh)}</span></div>
-          <div className="relative mt-1.5 h-1.5 rounded-full bg-gradient-to-r from-emerald-500/40 via-white/10 to-red-500/40" role="meter" aria-label="Posisi harga di range hari ini" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(rangePos)}>
-            <span className="absolute top-1/2 size-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b100e] bg-white" style={{ left: `${rangePos}%` }} />
-          </div>
-          <p className="mt-1.5 text-[11px] text-white/45">
-            Hari ini sudah bergerak {move(levels.todayHigh - levels.todayLow)}. Harga {rangePos >= 80 ? 'dekat puncak hari ini — hati-hati buy' : rangePos <= 20 ? 'dekat dasar hari ini — hati-hati sell' : `di ${Math.round(rangePos)}% gerakan hari ini`}.
-          </p>
-        </div>
-      )}
-      <div className={`mt-4 flex items-start gap-2.5 rounded-xl border p-3 text-xs ${news ? 'border-amber-400/30 bg-amber-400/[0.07] text-amber-200' : 'border-white/[0.06] bg-white/[0.02] text-white/65'}`}>
-        <CalendarClock size={15} aria-hidden="true" className="mt-0.5 shrink-0" />
-        {news ? <p><b className="font-semibold">News Guard aktif.</b> {news.title} · {wib(news.time)}. Hindari entry baru ±30 menit.</p>
-          : nextNews && minutes !== null ? <p>News USD berdampak tinggi berikutnya: <b className="font-semibold text-white/85">{nextNews.title}</b> · {dayClock.format(nextNews.time)} WIB ({minutes >= 60 ? `${Math.floor(minutes / 60)} j ${minutes % 60} m` : `${minutes} m`} lagi)</p>
-          : <p>Tidak ada news USD berdampak tinggi dalam 24 jam.</p>}
-      </div>
-    </Panel>
-  )
-}
-
-function LevelLine({ row, price, color, near }: { row: LevelRow; price: number; color: string; near: boolean }) {
-  return (
-    <li className={`flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 ${near ? 'bg-white/[0.05]' : 'hover:bg-white/[0.03]'}`}>
-      <span className="min-w-0">
-        <span className="block text-white/80">{row.name}{near && <span className="ml-1.5 rounded bg-white/10 px-1 text-[10px] font-semibold text-white/70">terdekat</span>}</span>
-        <span className="block text-[10px] text-white/40">{row.meaning}</span>
-      </span>
-      <span className="text-right tabular-nums">
-        <span className={`block font-semibold ${color}`}>{fmt(row.value)}</span>
-        <span className="block text-[10px] text-white/40">{signedUsd(row.value - price)}</span>
-      </span>
-    </li>
-  )
-}
-
-function PriceMarker({ price }: { price: number }) {
-  return (
-    <div className="my-1 flex items-center gap-2 px-2 text-[11px] font-semibold text-primary">
-      <span className="h-px flex-1 bg-primary/40" /> Harga sekarang {fmt(price)} <span className="h-px flex-1 bg-primary/40" />
-    </div>
   )
 }
 
@@ -338,74 +130,6 @@ function ZoneRow({ zone, active, onSelect, now }: { zone: RankedZone; active: bo
   )
 }
 
-// ───────────────────────── Matriks lintas timeframe ─────────────────────────
-const GROUPS: { key: string; title: string; hint: string; tfs: MapTF[] }[] = [
-  { key: 'context', title: 'Arah besar', hint: 'Konteks — searah atau berlawanan', tfs: ['D1', 'H4', 'H1'] },
-  { key: 'zone', title: 'Zona', hint: 'Tempat mencari supply / demand', tfs: ['M30', 'M15'] },
-  { key: 'entry', title: 'Entry', hint: 'Konfirmasi masuk', tfs: ['M5', 'M1'] },
-]
-const dirArrow = { bullish: ArrowUpRight, bearish: ArrowDownRight, neutral: Minus } as const
-const dirPlain: Record<Direction, string> = { bullish: 'Naik', bearish: 'Turun', neutral: 'Datar' }
-
-function groupDirection(reads: TfRead[]): Direction {
-  const score = reads.reduce((sum, read) => sum + (read.direction === 'bullish' ? 1 : read.direction === 'bearish' ? -1 : 0), 0)
-  return score > 0 && score >= reads.length / 2 ? 'bullish' : score < 0 && -score >= reads.length / 2 ? 'bearish' : 'neutral'
-}
-
-/** Satu kalimat cara bertindak dari tiga kelompok timeframe. */
-function matrixAdvice(context: Direction, zone: Direction, entry: Direction) {
-  const w = (d: Direction) => d === 'bullish' ? 'naik' : 'turun'
-  if (zone === 'neutral') return 'Timeframe zona (M15/M30) datar — market belum punya arah intraday, lebih baik main range atau tunggu.'
-  if (entry === zone && (context === zone || context === 'neutral')) return `Kompak ${w(zone)} dari zona sampai entry — cari ${zone === 'bullish' ? 'buy' : 'sell'} di pullback, jangan kejar.`
-  if (entry === zone) return `Zona & entry ${w(zone)}, tapi arah besar ${w(context)} — boleh ${zone === 'bullish' ? 'buy' : 'sell'} dengan target pendek.`
-  if (entry === 'neutral') return `Zona ${w(zone)}, entry (M5/M1) masih datar — tunggu M5/M1 ikut ${w(zone)} sebelum masuk.`
-  return `Zona ${w(zone)} tapi entry (M5/M1) sedang ${w(entry)} — ini pullback. Tunggu M5/M1 berbalik ${w(zone)} di area zona.`
-}
-
-export function TimeframeMatrix({ model }: { model: MappingModel }) {
-  const { reads, price, ranked } = model
-  const byTf = (tf: MapTF) => reads.find(item => item.tf === tf) ?? null
-  const groupDirs = GROUPS.map(group => groupDirection(group.tfs.map(byTf).filter((read): read is TfRead => !!read)))
-  const counts = tfCounts(model)
-  return (
-    <Panel title="Indikator lintas timeframe" icon={Radio}
-      info="Arah tiap timeframe dibaca dari rata-rata 20 candle (EMA20): naik bila rata-rata menanjak dan harga di atasnya, turun bila sebaliknya, datar bila belum jelas. Uji ulang: D1/H4 searah dengan gerak berikutnya ±58–66%; M1–H1 tidak bisa meramal arah, jadi dipakai untuk zona & timing entry."
-      right={<span className="text-[11px] tabular-nums text-white/50">{counts.up.length} naik · {counts.down.length} turun · {counts.flat} datar</span>}>
-      <p className={`mb-3 rounded-xl px-3 py-2.5 text-[13px] leading-relaxed ring-1 ring-inset ${TONE[groupDirs[1]].soft}`}>{matrixAdvice(groupDirs[0], groupDirs[1], groupDirs[2])}</p>
-      <div className="grid gap-3 lg:grid-cols-[3fr_2fr_2fr]">
-        {GROUPS.map((group, index) => (
-          <div key={group.key} className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-2.5">
-            <div className="mb-2 flex items-center justify-between gap-2 px-1">
-              <span><span className="text-xs font-semibold text-white/85">{group.title}</span> <span className="text-[10px] text-white/40">{group.hint}</span></span>
-              <span className={`rounded-md px-1.5 py-0.5 text-[10px] font-semibold ring-1 ring-inset ${TONE[groupDirs[index]].soft}`}>{dirPlain[groupDirs[index]]}</span>
-            </div>
-            <div className={`grid gap-2 ${group.tfs.length === 3 ? 'sm:grid-cols-3' : 'sm:grid-cols-2'}`}>
-              {group.tfs.map(tf => <TfTile key={tf} read={byTf(tf)} tf={tf} price={price} inZone={ranked.find(zone => zone.tf === tf && zone.distance === 0) ?? null} />)}
-            </div>
-          </div>
-        ))}
-      </div>
-    </Panel>
-  )
-}
-
-function TfTile({ read, tf, price, inZone }: { read: TfRead | null; tf: MapTF; price: number | null; inZone: RankedZone | null }) {
-  if (!read) return <div className="rounded-lg border border-dashed border-white/10 p-2.5 text-[11px] text-white/40"><b className="text-white/70">{tf}</b> · menunggu data</div>
-  const Arrow = dirArrow[read.direction]
-  const gap = price !== null ? price - read.ema20 : null
-  return (
-    <div className="rounded-lg border border-white/[0.06] bg-[#0b100e] p-2.5">
-      <div className="flex items-center justify-between">
-        <span className="text-sm font-semibold text-white/90">{tf}</span>
-        <span className={`inline-flex items-center gap-0.5 text-xs font-semibold ${TONE[read.direction].text}`}><Arrow size={14} aria-hidden="true" />{dirPlain[read.direction]}</span>
-      </div>
-      <p className="mt-1.5 text-[11px] leading-snug text-white/60">{gap === null ? '—' : `Harga ${usd(gap)} ${gap >= 0 ? 'di atas' : 'di bawah'} rata-rata`}</p>
-      <p className="text-[11px] leading-snug text-white/45">{structureWord[read.structure]}</p>
-      <p className={`mt-1 text-[10px] ${regimeTone(read.regime).text}`}>{read.regime ? regimeLabel[read.regime] : '—'}{inZone ? ` · di ${inZone.kind}` : ''}</p>
-    </div>
-  )
-}
-
 // ───────────────────────── Regime ─────────────────────────
 const NO_ZONES: ZoneInput[] = []
 const RANGE_LAYERS: ChartLayers = { zones: false, ema: true, vwap: false, levels: false, range: true }
@@ -474,7 +198,7 @@ export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggle
               <div className="grid grid-cols-2 gap-px border-y border-sky-400/10 bg-sky-400/10 text-xs sm:grid-cols-4">
                 <RangeStat label="Batas atas" value={fmt(range.high)} sub={regime.rangeStats ? `disentuh ${regime.rangeStats.touchesTop}×` : undefined} />
                 <RangeStat label="Batas bawah" value={fmt(range.low)} sub={regime.rangeStats ? `disentuh ${regime.rangeStats.touchesBottom}×` : undefined} />
-                <RangeStat label="Lebar range" value={usd(range.high - range.low)} sub={formatXauPips(range.high - range.low)} />
+                <RangeStat label="Lebar range" value={usd(range.high - range.low)} sub="tinggi – rendah range" />
                 <RangeStat label="Posisi harga" value={positionText} />
               </div>
               {m15.length > 0 && (

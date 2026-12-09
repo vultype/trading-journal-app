@@ -151,3 +151,31 @@ test('notif sentuh zona: sekali per zona, butuh regime trending searah', async (
   const again = advanceTouch({ version: 2, touched: { [signal!.zone.id]: 1_000 } }, signal, 180.2, 60_000)
   assert.equal(again.pendingTouch, undefined, 'zona yang sama tidak dikirim ulang')
 })
+
+test('panduan entry: candle penolakan, checklist, dan rencana R:R', async () => {
+  const { rejectionCandle, entryGuide } = await import('../src/lib/mapping/guide')
+  const M1 = TF_MS.M1
+  // Buy: sumbu bawah panjang di area 99–100, close kuat di atas.
+  const hammer: Bar[] = [{ t: 0, o: 101, h: 101.2, l: 100.6, c: 100.8 }, { t: M1, o: 100.2, h: 100.9, l: 98.9, c: 100.7 }]
+  assert.equal(rejectionCandle(hammer, 'buy', 99, 100), 0)
+  assert.equal(rejectionCandle([{ t: 0, o: 101, h: 101.2, l: 100.6, c: 100.8 }], 'buy', 99, 100), null, 'tidak menyentuh area')
+  assert.equal(rejectionCandle(hammer, 'sell', 99, 100), null)
+
+  const trend: Bar[] = Array.from({ length: 80 }, (_, i) => ({ t: i * M15, o: 100 + i, h: 100 + i + 1.2, l: 100 + i - 0.2, c: 100 + i + 1 }))
+  const regime = regimeSeries(trend, M15)!
+  const base = { proximal: 180, distal: 178, low: 178, high: 180, baseTime: 0, formedTime: 0, departureAtr: 2, widthAtr: 0.5, atr: 2, touches: 0, lastTouchTime: null, status: 'fresh' as const, brokenTime: null, ageBars: 5 }
+  const zones = rankZones({ M15: [{ ...base, id: 'd', tf: 'M15', kind: 'demand' }, { ...base, id: 's', tf: 'M15', kind: 'supply', low: 190, high: 192, proximal: 190, distal: 192 }] }, 179.5, 1.4)
+  const input = {
+    price: 179.5, fresh: true, marketClosed: false, news: null,
+    bias: { direction: 'bullish' as const, strength: 'kuat' as const, basis: [], reasons: [] },
+    regime, verdictTone: 'bullish' as const, zones, fomo: null, reads: [], m1: [], m5: [], levels: null, atr: 2, cost: 0.2,
+  }
+  const guide = entryGuide(input)
+  assert.equal(guide.side, 'buy')
+  assert.equal(guide.steps.length, 7)
+  assert.notEqual(guide.state, 'ready', 'belum ready tanpa M5/M1 & candle penolakan')
+  assert.ok(guide.plan && guide.plan.stop < guide.plan.entryLow, 'stop di bawah zona demand')
+  assert.ok(guide.plan!.targets[0].price > guide.plan!.entry && guide.plan!.targets[0].rr >= 0.8)
+  assert.equal(entryGuide({ ...input, news: { title: 'CPI' } }).state, 'blocked')
+  assert.equal(entryGuide({ ...input, marketClosed: true }).state, 'idle')
+})

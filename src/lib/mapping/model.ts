@@ -3,6 +3,7 @@
 // di-memo di client dan dipakai ulang oleh cron / skrip uji.
 import { atrSeries, barsFresh, closedBars, TF_MS, type Bar, type MapTF } from './core'
 import { fomoRisk, type FomoResult } from './fomo'
+import { entryGuide, type EntryGuide } from './guide'
 import { regimeSeries, regimeVerdict, type RegimeResult, type RegimeVerdict } from './regime'
 import { marketSummary, zoneTouchSignal, type MarketSummary } from './summary'
 import { clamp } from './core'
@@ -42,6 +43,8 @@ export type MappingModel = {
   meter: number
   /** Kesimpulan searah + harga di zona searah (pemicu notifikasi Telegram). */
   touch: ReturnType<typeof zoneTouchSignal>
+  /** Panduan entry: checklist 7 langkah + rencana entry/stop/target. */
+  guide: EntryGuide
 }
 
 export function dailyLevels(d1: Bar[], now: number): DailyLevels | null {
@@ -118,5 +121,10 @@ export function buildMappingModel(
   const meter = Math.round(clamp(verdictPart * 60 + align.score * 0.4, -100, 100))
   const touch = price ? zoneTouchSignal(regime, ranked, price, bias.direction) : null
 
-  return { meter, touch, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
+  const guide = entryGuide({
+    price, fresh, marketClosed, news: news ? { title: news.title } : null, bias, regime, verdictTone: verdict?.tone ?? null,
+    zones: ranked, fomo, reads, m1: closed.M1 ?? [], m5: closed.M5 ?? [], levels, atr: refAtr, cost,
+  })
+
+  return { guide, meter, touch, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }

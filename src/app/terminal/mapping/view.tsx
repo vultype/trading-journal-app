@@ -11,7 +11,11 @@ import { zoneStrength, type MapZone } from '@/lib/mapping/zones'
 import { usd } from '@/lib/mapping/words'
 import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
 import { useMappingFeed } from './use-mapping-feed'
-import { FomoCard, fmt, LevelsCard, Panel, RegimeCard, StatusDot, SummaryCard, TimeframeMatrix, wib, ZoneList } from './sections'
+import { EntryGuideCard } from './guide-card'
+import { LevelsCard } from './levels-card'
+import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './sections'
+import { SummaryCard } from './summary-card'
+import { TimeframeMatrix } from './tf-matrix'
 
 type ZoneScope = 'relevant' | 'all'
 const statusLabel = { fresh: 'Segar', tested: 'Sudah diuji', broken: 'Rusak' } as const
@@ -198,6 +202,8 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
           </Panel>
           <ZoneList model={model} selectedId={selectedId} onSelect={focusZone} now={now} />
         </div>
+
+        <EntryGuideCard model={model} />
 
         <TimeframeMatrix model={model} />
 

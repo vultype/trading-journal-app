@@ -111,7 +111,7 @@ export function regimeSeries(bars: Bar[], duration: number, params = REGIME_PARA
 }
 
 export const regimeLabel: Record<RegimeState, string> = {
-  bullish: 'Trending naik', bearish: 'Trending turun', sideways: 'Sideways', transition: 'Transisi',
+  bullish: 'Trending bullish', bearish: 'Trending bearish', sideways: 'Sideways', transition: 'Transisi',
 }
 
 export type RegimeVerdict = {

@@ -9,7 +9,7 @@
 import { atrSeries, emaSeries, swingPoints, type Bar, type Direction, type MapTF } from './core'
 import { regimeSeries, type RegimeState } from './regime'
 import { TF_MS } from './core'
-import { signedUsd } from './words'
+import { signedUsd, toPips, volLevel, type VolLevel } from './words'
 
 export type TfRead = {
   tf: MapTF
@@ -19,6 +19,11 @@ export type TfRead = {
   structure: 'HH/HL' | 'LH/LL' | 'Campur'
   regime: RegimeState | null
   atr: number
+  /** Rata-rata gerak satu candle dalam pips (ATR14 × 10). */
+  avgMovePips: number
+  /** ATR7 / ATR40: > 1 = sedang lebih lincah dari biasanya. */
+  volRatio: number
+  volLevel: VolLevel
   ema20: number
   close: number
   closedAt: number
@@ -37,6 +42,9 @@ export function readTimeframe(bars: Bar[], tf: MapTF): TfRead | null {
   const close = bars[i].c
   const direction: Direction = slope >= SLOPE_MIN && close > ema[i] ? 'bullish'
     : slope <= -SLOPE_MIN && close < ema[i] ? 'bearish' : 'neutral'
+  const slowAtr = atrSeries(bars, 40)[i] || a
+  const fastAtr = atrSeries(bars, 7)[i] || a
+  const volRatio = fastAtr / slowAtr
   const swings = swingPoints(bars.slice(-80), 2)
   const [h1, h2] = swings.highs.slice(-2).map(point => point.price)
   const [l1, l2] = swings.lows.slice(-2).map(point => point.price)
@@ -44,7 +52,7 @@ export function readTimeframe(bars: Bar[], tf: MapTF): TfRead | null {
     ? h2 > h1 && l2 > l1 ? 'HH/HL' : h2 < h1 && l2 < l1 ? 'LH/LL' : 'Campur' : 'Campur'
   return {
     tf, direction, slope, structure, regime: regimeSeries(bars, TF_MS[tf])?.state ?? null,
-    atr: a, ema20: ema[i], close, closedAt: bars[i].t + TF_MS[tf],
+    atr: a, avgMovePips: toPips(a), volRatio, volLevel: volLevel(volRatio), ema20: ema[i], close, closedAt: bars[i].t + TF_MS[tf],
   }
 }
 

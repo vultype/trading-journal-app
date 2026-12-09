@@ -69,7 +69,7 @@ export function marketSummary(input: SummaryInput): MarketSummary {
   if (conflicts.length) reasons.push(`Timeframe tidak kompak: ${conflicts.join('; ')}.`)
   const demand = nearestOf(zones, 'demand'), supply = nearestOf(zones, 'supply')
   const htfNote = (dir: 'bullish' | 'bearish') => bias.direction !== 'neutral' && bias.direction !== dir
-    ? ` Catatan: D1/H4 masih ${bias.direction === 'bullish' ? 'naik' : 'turun'}, jadi ambil target pendek.` : ''
+    ? ` Catatan: D1/H4 masih ${bias.direction}, jadi ambil target pendek.` : ''
 
   const trending = regime.state === 'bullish' || regime.state === 'bearish'
   if (trending && verdict.tone !== 'warning') {
@@ -113,6 +113,6 @@ export function marketSummary(input: SummaryInput): MarketSummary {
     : regime.metrics.slope >= 0 ? 'bullish' : 'bearish'
   const own = leaning === 'bullish' ? demand : supply
   const act = leaning === 'bullish' ? 'buy' : 'sell'
-  return result(verdict.tone, verdict.title, `${verdict.advice}${own ? ` Bila ${leaning === 'bullish' ? 'naik' : 'turun'} terkonfirmasi, zona ${act} yang dipantau: ${zoneText(own)} (${away(own)}).` : ''}`, reasons,
+  return result(verdict.tone, verdict.title, `${verdict.advice}${own ? ` Bila ${leaning} terkonfirmasi, zona ${act} yang dipantau: ${zoneText(own)} (${away(own)}).` : ''}`, reasons,
     own ? [{ zone: own, role: `Zona ${act} bila terkonfirmasi` }] : [])
 }

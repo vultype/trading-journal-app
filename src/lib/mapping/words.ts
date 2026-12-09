@@ -1,9 +1,15 @@
 // Bahasa tampilan: jarak harga ditulis dalam dolar + pips (bukan kelipatan ATR)
 // supaya langsung terbaca. XAU/USD: $0,10 = 1 pip.
-import { formatXauPips } from '../xau-pips'
+// Semua jarak harga ditampilkan dalam pips (XAU/USD: $0,10 = 1 pip), bukan dolar.
+// Nama usd/move/signedUsd dipertahankan agar pemanggil lama tetap jalan.
+export const usd = (value: number) => pipsText(value)
+export const move = (value: number) => pipsText(value)
+export const signedUsd = (value: number) => `${value >= 0 ? '+' : '−'}${pipsText(value)}`
 
-export const usd = (value: number) => `$${Math.abs(value).toFixed(2)}`
-/** "$4.20 (42 pips)" */
-export const move = (value: number) => `${usd(value)} (${formatXauPips(Math.abs(value))})`
-/** "+$4.20" / "−$4.20" */
-export const signedUsd = (value: number) => `${value >= 0 ? '+' : '−'}${usd(value)}`
+/** Dolar → pips XAU/USD ($0,10 = 1 pip), dibulatkan. */
+export const toPips = (value: number) => Math.round(Math.abs(value) * 10)
+export const pipsText = (value: number) => `${new Intl.NumberFormat('id-ID').format(toPips(value))} pips`
+
+export type VolLevel = 'Rendah' | 'Normal' | 'Tinggi'
+/** Volatilitas = gerak candle terbaru (ATR 7) dibanding kebiasaannya (ATR 40). Ambang sama dengan dashboard utama. */
+export const volLevel = (ratio: number): VolLevel => ratio < 0.75 ? 'Rendah' : ratio <= 1.4 ? 'Normal' : 'Tinggi'
