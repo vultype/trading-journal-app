@@ -77,7 +77,7 @@ export function AlertCenter({ now }: { now: number }) {
   const cronHealthy = lastAge !== null && lastAge <= 12
 
   return (
-    <Panel title="Notifikasi Telegram" icon={BellRing}
+    <Panel title="Notifikasi Telegram" icon={BellRing} guide="alerts"
       info="Notifikasi dikirim cron tiap ±5 menit saat harga menyentuh area entry (setup utama searah bias, atau scalp tipis melawan bias) dan saat regime M15 berubah jadi trending. Satu notif per area per 4 jam; ditahan saat news berdampak tinggi. Tombol demo mengirim contoh dengan format yang sama (ditandai DEMO)."
       right={
         <button type="button" onClick={() => void refresh()} disabled={loading} aria-label="Muat ulang log"

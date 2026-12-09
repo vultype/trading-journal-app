@@ -53,7 +53,7 @@ export function LevelsCard({ model, now }: { model: MappingModel; now: number })
   const hasToday = levels && Number.isFinite(levels.todayHigh) && Number.isFinite(levels.todayLow)
 
   return (
-    <Panel title="Level kunci hari ini" icon={Layers}
+    <Panel title="Level kunci hari ini" icon={Layers} guide="levels"
       info="Level dari candle harian kemarin (High, Low, Close, Pivot, R1, S1) dan high/low hari ini, diletakkan sesuai skala harga. Di atas harga = calon resisten, di bawah = calon support. Pita abu-abu = rentang hari ini. Klik level untuk arti dan cara pakainya. 1 pip = $0,10.">
       {levels && price ? (
         <>

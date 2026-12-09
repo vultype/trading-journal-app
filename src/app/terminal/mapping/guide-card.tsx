@@ -202,7 +202,7 @@ export function EntryGuideCard({ model }: { model: MappingModel }) {
   const stepIndex = (key: string) => guide.steps.findIndex(step => step.key === key) + 1
 
   return (
-    <Panel id="mapping-guide" title="Panduan entry" icon={Compass}
+    <Panel id="mapping-guide" title="Panduan entry" icon={Compass} guide="guide"
       info="Urutan: 1) bias hari ini (D1, H4, H1, posisi vs Pivot) menentukan ARAH setup utama; 2) kondisi M15 menentukan CARA (ikut tren, main range, atau breakout + retest); 3) M5/M1 menentukan TIMING. Bila harga menyentuh zona di luar setup utama (mis. melawan bias), muncul tab Scalp tipis dengan target pendek. Ini alat disiplin, bukan sinyal: eksekusi dan manajemen risiko tetap di tangan Anda.">
       {guide.steps.length > 0 && <div className="mb-4"><BiasLadder model={model} /></div>}
 

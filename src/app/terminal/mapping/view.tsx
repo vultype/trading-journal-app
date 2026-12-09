@@ -15,7 +15,7 @@ import { DailyRangeCard } from './daily-range-card'
 import { AlertCenter } from './alert-center'
 import { LevelsCard } from './levels-card'
 import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './sections'
-import { SummaryCard } from './summary-card'
+import { SummaryCard, WatchZonesCard } from './summary-card'
 import { TimeframeMatrix } from './tf-matrix'
 
 type ZoneScope = 'relevant' | 'all'
@@ -150,12 +150,15 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
         {model.staleTfs.length > 0 && feedState !== 'closed' && <p role="status" className="rounded-xl border border-amber-400/25 bg-amber-400/[0.06] px-4 py-3 text-sm text-amber-200">Candle {model.staleTfs.join(', ')} belum segar. Kesimpulan ditahan sampai data pulih.</p>}
 
         <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-          <SummaryCard model={model} onFocusZone={focusZone} />
+          <SummaryCard model={model} />
           <LevelsCard model={model} now={now} />
         </div>
 
+        <TimeframeMatrix model={model} bars={bars} />
+
         <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-          <Panel id="mapping-chart" title="Chart zona" icon={CandlestickChart} className="min-w-0"
+          <div className="min-w-0 space-y-4">
+          <Panel id="mapping-chart" title="Chart zona" icon={CandlestickChart} className="min-w-0" guide="chart"
             right={<span className="text-[11px] text-white/40">Arahkan / klik kotak zona untuk detail</span>}>
             <div className="space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -197,12 +200,12 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
               {feed.errors[chartTf] && chartBars.length > 0 ? ' · Menampilkan candle terakhir.' : ''}
             </p>
           </Panel>
+          <WatchZonesCard model={model} onFocusZone={focusZone} />
+          </div>
           <ZoneList model={model} selectedId={selectedId} onSelect={focusZone} now={now} />
         </div>
 
         <EntryGuideCard model={model} />
-
-        <TimeframeMatrix model={model} bars={bars} />
 
         <div className={`grid items-start gap-4 ${rangeExpanded ? '' : 'lg:grid-cols-2'}`}>
           <RegimeCard model={model} m15={bars.M15 ?? []} expanded={rangeExpanded} onToggleExpand={() => setRangeExpanded(value => !value)} onShowRange={() => {

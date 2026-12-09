@@ -3,7 +3,7 @@
 // Kartu-kartu halaman Mapping. Gaya mengikuti panel Terminal Datalitiq:
 // latar #0b100e, border putih 7%, sudut 2xl, aksen emerald; warna hanya untuk
 // arti (hijau = bullish/demand, merah = bearish/supply, amber = peringatan).
-import { ChevronDown, Flame, Layers, Maximize2, Minimize2, Waves } from 'lucide-react'
+import { BookOpen, ChevronDown, Flame, Layers, Maximize2, Minimize2, Waves } from 'lucide-react'
 import { useMemo, type ReactNode } from 'react'
 import type { Bar } from '@/lib/mapping/core'
 import type { FomoSide } from '@/lib/mapping/fomo'
@@ -13,12 +13,33 @@ import type { RankedZone } from '@/lib/mapping/zones'
 import { usd } from '@/lib/mapping/words'
 import { STRENGTH_MEANING, strengthWhy } from '@/lib/mapping/zones'
 import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from './chart'
+import { GUIDES, type GuideKey } from './card-guides'
 
 import { fmt, PriceMarker, regimeTone, TONE, wib, zoneAway } from './shared'
 
 export { fmt, wib, TONE } from './shared'
 
-export function Panel({ title, icon: Icon, right, children, className = '', id, info }: { title: string; icon: React.ElementType; right?: ReactNode; children: ReactNode; className?: string; id?: string; info?: string }) {
+/** Ikon kecil di pojok kartu; hover / fokus menampilkan cara membaca & memakai kartu. */
+export function GuideTip({ guide, note, className = '' }: { guide: GuideKey; note?: string; className?: string }) {
+  const g = GUIDES[guide]
+  return (
+    <span tabIndex={0} aria-label="Cara membaca kartu ini"
+      className={`group/tip relative inline-grid size-7 shrink-0 cursor-help place-items-center rounded-lg border border-white/10 text-white/45 outline-none transition-colors hover:border-primary/40 hover:text-primary focus-visible:ring-2 focus-visible:ring-primary/60 ${className}`}>
+      <BookOpen size={13} aria-hidden="true" />
+      <span role="tooltip"
+        className="pointer-events-none invisible absolute right-0 top-full z-50 mt-2 w-[min(330px,85vw)] rounded-xl border border-white/10 bg-[#0d1311]/[0.98] p-3.5 text-left text-[11px] font-normal leading-relaxed text-white/75 opacity-0 shadow-2xl shadow-black/60 transition-opacity group-hover/tip:visible group-hover/tip:opacity-100 group-focus/tip:visible group-focus/tip:opacity-100">
+        <span className="block text-[12px] font-semibold text-white/90">{g.what}</span>
+        <span className="mt-2.5 block text-[10px] font-semibold uppercase tracking-wider text-primary/80">Cara membaca</span>
+        {g.read.map(item => <span key={item} className="mt-1 flex gap-1.5"><span aria-hidden="true" className="mt-[7px] size-1 shrink-0 rounded-full bg-white/40" />{item}</span>)}
+        <span className="mt-2.5 block text-[10px] font-semibold uppercase tracking-wider text-primary/80">Cara memakai</span>
+        {g.use.map(item => <span key={item} className="mt-1 flex gap-1.5"><span aria-hidden="true" className="mt-[7px] size-1 shrink-0 rounded-full bg-primary/60" />{item}</span>)}
+        {note && <span className="mt-2.5 block border-t border-white/[0.08] pt-2 text-[10px] text-white/50">{note}</span>}
+      </span>
+    </span>
+  )
+}
+
+export function Panel({ title, icon: Icon, right, children, className = '', id, info, guide }: { title: string; icon: React.ElementType; right?: ReactNode; children: ReactNode; className?: string; id?: string; info?: string; guide?: GuideKey }) {
   return (
     <section id={id} aria-label={title}
       className={`scroll-mt-24 rounded-2xl border border-white/[0.07] bg-[#0b100e] p-4 shadow-[inset_0_1px_0_0_rgba(255,255,255,0.05)] sm:p-5 ${className}`}
@@ -26,9 +47,12 @@ export function Panel({ title, icon: Icon, right, children, className = '', id, 
       <header className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-[13px] font-semibold text-white/85">
           <Icon size={14} aria-hidden="true" className="text-primary/80" /> {title}
-          {info && <Hint text={info} />}
+          {info && !guide && <Hint text={info} />}
         </h2>
-        {right}
+        <span className="flex items-center gap-2">
+          {right}
+          {guide && <GuideTip guide={guide} note={info} />}
+        </span>
       </header>
       {children}
     </section>
@@ -72,7 +96,7 @@ export function ZoneList({ model, selectedId, onSelect, now }: { model: MappingM
   const { reaction } = model
   const decided = reaction.held + reaction.broke
   return (
-    <Panel id="mapping-zones" title="Zona terdekat" icon={Layers} className="flex flex-col"
+    <Panel id="mapping-zones" title="Zona terdekat" icon={Layers} className="flex flex-col" guide="zones"
       info="Supply (merah) = area di atas harga tempat seller pernah mendorong turun → calon area sell. Demand (hijau) = area di bawah harga tempat buyer pernah mendorong naik → calon area buy. Dicari di M15 & M30; entry tetap dikonfirmasi di M1/M5.">
       <details className="group mb-3 rounded-xl border border-white/[0.06] bg-white/[0.02] text-[11px]">
         <summary className="flex min-h-9 cursor-pointer list-none items-center justify-between gap-2 px-3 font-semibold text-white/65 hover:text-white [&::-webkit-details-marker]:hidden">
@@ -138,7 +162,6 @@ const noop = () => {}
 export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggleExpand }: { model: MappingModel; m15: Bar[]; onShowRange?: () => void; expanded?: boolean; onToggleExpand?: () => void }) {
   const { regime, verdict, price } = model
   const tone = regimeTone(regime?.state)
-  const history = regime?.history.slice(-48) ?? []
   const range = regime?.range ?? null
   const showRange = !!range && !!regime && (regime.state === 'sideways' || regime.potentialSideways || regime.previous === 'sideways')
   const rangeLevels = useMemo<ChartLevel[]>(() => range ? [
@@ -150,7 +173,7 @@ export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggle
   const positionText = position === null ? '—' : position > 100 ? 'Di atas range' : position < 0 ? 'Di bawah range' : position >= 75 ? `Dekat atas (${position}%)` : position <= 25 ? `Dekat bawah (${position}%)` : `Tengah range (${position}%)`
   const verdictTone = verdict ? TONE[verdict.tone] : TONE.neutral
   return (
-    <Panel id="mapping-regime" title="Regime market M15" icon={Waves}
+    <Panel id="mapping-regime" title="Regime market M15" icon={Waves} guide="regime"
       info="Replay candle M15 tertutup dengan histeresis: status baru butuh 3 candle berturut-turut. Uji ulang: rata-rata 1–4 perubahan per hari. Regime menggambarkan kondisi sekarang, bukan ramalan arah berikutnya — pakai untuk memilih cara trading (ikut tren / main range / tunggu)."
       right={regime && <span className="text-[11px] tabular-nums text-white/45">Tutup {wib(regime.closedAt)}</span>}>
       {regime ? (
@@ -172,15 +195,7 @@ export function RegimeCard({ model, m15, onShowRange, expanded = false, onToggle
               <div className="mt-2 flex justify-between text-[11px] text-white/45"><span>Aktivitas</span><span className={`tabular-nums ${regime.activity < 0.7 ? 'text-amber-300' : 'text-white/70'}`}>{Math.round(regime.activity * 100)}%</span></div>
             </div>
           </div>
-          <div className="mt-4">
-            <p className="mb-1 text-[11px] text-white/40">48 candle terakhir</p>
-            <div className="flex h-5 gap-px overflow-hidden rounded-md" aria-label="Riwayat regime M15">
-              {history.map(point => <span key={point.t} title={`${wib(point.t + 900_000)} · ${regimeLabel[point.state]}`} className={`flex-1 ${regimeTone(point.state).bar} ${point.state === 'transition' ? 'opacity-30' : 'opacity-80'}`} />)}
-            </div>
-            <div className="mt-1.5 flex flex-wrap gap-3 text-[10px] text-white/45">
-              {(['bullish', 'bearish', 'sideways', 'transition'] as RegimeState[]).map(state => <span key={state} className="flex items-center gap-1"><span className={`size-2 rounded-sm ${regimeTone(state).bar} ${state === 'transition' ? 'opacity-30' : ''}`} />{regimeLabel[state]}</span>)}
-            </div>
-          </div>
+          <RegimeTimeline regime={regime} />
           {showRange && range && (
             <div className="mt-4 overflow-hidden rounded-xl border border-sky-400/20 bg-sky-400/[0.04]">
               <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5 text-xs">
@@ -231,7 +246,7 @@ function RangeStat({ label, value, sub }: { label: string; value: string; sub?: 
 export function FomoCard({ model }: { model: MappingModel }) {
   const { fomo } = model
   return (
-    <Panel id="mapping-fomo" title="Risiko mengejar harga (FOMO)" icon={Flame}
+    <Panel id="mapping-fomo" title="Risiko mengejar harga (FOMO)" icon={Flame} guide="fomo"
       info="Risiko mengejar = seberapa jauh harga sudah lari sebelum Anda masuk. Uji ulang M5/M15: saat “Jangan kejar”, entry searah gerak hanya untung 12–30% dalam 8 candle. Saat “Aman” 54–57%.">
       {fomo ? (
         <div className="grid gap-3 sm:grid-cols-2">
@@ -289,5 +304,69 @@ export function StatusDot({ state }: { state: 'live' | 'delayed' | 'closed' | 'e
       </span>
       {label}
     </span>
+  )
+}
+
+// ───────────────────────── Riwayat regime (mudah dianalisa) ─────────────────────────
+const STATE_FILL: Record<RegimeState, string> = { bullish: 'rgba(52,211,153,0.16)', bearish: 'rgba(248,113,113,0.16)', sideways: 'rgba(251,191,36,0.14)', transition: 'rgba(255,255,255,0.03)' }
+const durText = (ms: number) => { const m = Math.round(ms / 60_000); return m < 60 ? `${m} m` : `${Math.floor(m / 60)} j${m % 60 ? ` ${m % 60} m` : ''}` }
+
+function RegimeTimeline({ regime }: { regime: NonNullable<MappingModel['regime']> }) {
+  const points = regime.history.slice(-48)
+  if (points.length < 2) return null
+  const n = points.length
+  const xAt = (i: number) => (i / (n - 1)) * 100
+  const yAt = (v: number) => 100 - Math.max(0, Math.min(100, v))
+  const line = points.map((p, i) => `${xAt(i)},${yAt(p.strength)}`).join(' ')
+  // Segmen = status berurutan yang sama.
+  const segments: { state: RegimeState; from: number; to: number; start: number; end: number }[] = []
+  points.forEach((p, i) => {
+    const last = segments.at(-1)
+    if (last && last.state === p.state) { last.to = i; last.end = p.t + 900_000 }
+    else segments.push({ state: p.state, from: i, to: i, start: p.t, end: p.t + 900_000 })
+  })
+  const now = points[n - 1].strength
+  const gap = 60 - now
+  const trend = now - points[Math.max(0, n - 5)].strength
+  const read = regime.state === 'bullish' || regime.state === 'bearish'
+    ? now >= 60 ? `Kekuatan ${now} — tren kuat (di atas 60).` : now >= 45 ? `Kekuatan ${now} — tren masih bertahan, tapi di bawah 60. Turun di bawah 45 = tren melemah.` : `Kekuatan ${now} — tren melemah (di bawah 45).`
+    : now >= 60 ? `Kekuatan ${now} sudah di atas 60 — calon tren baru, butuh konfirmasi 3 candle.`
+      : now < 35 ? `Kekuatan ${now} — di zona sideways (di bawah 35). Perlu naik ${gap} poin untuk trending.`
+        : `Kekuatan ${now} — di antara sideways (35) dan trending (60). Perlu naik ${gap} poin untuk trending.`
+  return (
+    <div className="mt-4">
+      <div className="flex items-baseline justify-between gap-2">
+        <p className="text-[11px] font-semibold text-white/60">Kekuatan tren · 12 jam terakhir (48 candle M15)</p>
+        <p className={`text-[11px] font-semibold tabular-nums ${trend > 3 ? 'text-emerald-300' : trend < -3 ? 'text-red-300' : 'text-white/50'}`}>{trend > 3 ? '▲ menguat' : trend < -3 ? '▼ melemah' : '→ datar'} ({trend >= 0 ? '+' : ''}{trend} dalam 1 jam)</p>
+      </div>
+      <div className="relative mt-2 h-28 rounded-lg border border-white/[0.06] bg-black/20">
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="absolute inset-0 size-full" role="img" aria-label={read}>
+          {segments.map(seg => <rect key={seg.start} x={xAt(Math.max(0, seg.from - 0.5))} width={xAt(Math.min(n - 1, seg.to + 0.5)) - xAt(Math.max(0, seg.from - 0.5))} y="0" height="100" fill={STATE_FILL[seg.state]} />)}
+          <line x1="0" x2="100" y1={yAt(60)} y2={yAt(60)} stroke="rgba(52,211,153,0.55)" strokeDasharray="1.5 1.5" vectorEffect="non-scaling-stroke" />
+          <line x1="0" x2="100" y1={yAt(35)} y2={yAt(35)} stroke="rgba(251,191,36,0.55)" strokeDasharray="1.5 1.5" vectorEffect="non-scaling-stroke" />
+          <polyline points={line} fill="none" stroke="rgba(255,255,255,0.9)" strokeWidth="1.8" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+        </svg>
+        <span className="absolute right-1.5 -translate-y-full text-[9px] font-semibold text-emerald-300/80" style={{ top: `${yAt(60)}%` }}>60 · trending</span>
+        <span className="absolute right-1.5 translate-y-0.5 text-[9px] font-semibold text-amber-300/80" style={{ top: `${yAt(35)}%` }}>35 · sideways</span>
+        <span className="absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-[#0b100e] bg-white" style={{ left: '100%', top: `${yAt(now)}%` }} />
+      </div>
+      <div className="mt-1 flex justify-between text-[10px] tabular-nums text-white/35"><span>{wib(points[0].t)}</span><span>{wib(points[Math.floor(n / 2)].t)}</span><span>{wib(points[n - 1].t + 900_000)}</span></div>
+      <p className="mt-2 text-xs leading-relaxed text-white/70">{read}</p>
+      <p className="mt-3 text-[11px] font-semibold text-white/60">Riwayat status</p>
+      <ol className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px]">
+        {segments.slice(-6).map((seg, i, list) => {
+          const current = i === list.length - 1
+          return (
+            <li key={seg.start} className="flex items-center gap-1.5">
+              <span className={`rounded-lg px-2 py-1 ring-1 ring-inset ${regimeTone(seg.state).soft} ${current ? 'ring-2' : 'opacity-80'}`}>
+                <b className="font-semibold">{regimeLabel[seg.state]}</b>
+                <span className="ml-1 tabular-nums opacity-75">{wib(seg.start)} · {durText(seg.end - seg.start)}{current ? ' · sekarang' : ''}</span>
+              </span>
+              {!current && <span aria-hidden="true" className="text-white/25">→</span>}
+            </li>
+          )
+        })}
+      </ol>
+    </div>
   )
 }

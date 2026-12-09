@@ -36,7 +36,7 @@ export function DailyRangeCard({ d1, m15, price, now }: { d1: Bar[]; m15: Bar[];
   const shown = hover !== null ? data.history[hover] : null
 
   return (
-    <Panel title="Ruang gerak harian" icon={MoveVertical}
+    <Panel title="Ruang gerak harian" icon={MoveVertical} guide="daily"
       info="ADR = rata-rata jarak High–Low harian beberapa hari terakhir. Proyeksi atas = Low hari ini + ADR, proyeksi bawah = High hari ini − ADR. Ini perkiraan statistik, bukan batas pasti: hari berita bisa bergerak jauh melebihi rata-rata."
       right={
         <div role="group" aria-label="Periode rata-rata" className="flex gap-0.5 rounded-lg border border-white/[0.07] bg-black/30 p-0.5">

@@ -2,11 +2,12 @@
 
 // Kesimpulan untuk scalping: stance besar (FOKUS BUY / FOKUS SELL / TUNGGU /
 // HINDARI), meter arah, kesiapan entry 7 langkah, dan zona yang dipantau.
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, ListChecks, Minus, Send, ShieldAlert, Target, Zap } from 'lucide-react'
+import { AlertTriangle, ArrowDownRight, ArrowUpRight, ChevronDown, Crosshair, Minus, Send, ShieldAlert, Target } from 'lucide-react'
 import type { MappingModel } from '@/lib/mapping/model'
-import { PHASES, phaseStatus, STATUS } from './guide-card'
 import { toPips } from '@/lib/mapping/words'
+import { Radar } from 'lucide-react'
 import { BiasLadder } from './bias-ladder'
+import { GuideTip, Panel } from './sections'
 import { DirectionGauge, meterZone } from './meter'
 import { Chip, dirWord, regimeText, fmt, fomoTone, regimeTone, tfCounts, TONE, wib, zoneAway } from './shared'
 
@@ -22,7 +23,7 @@ function stance(model: MappingModel) {
   return { label: 'TUNGGU', tone: TONE.neutral, Icon: Minus }
 }
 
-export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFocusZone: (id: string) => void }) {
+export function SummaryCard({ model }: { model: MappingModel }) {
   const { summary, dayBias, regime, fomo, meter, touch, guide } = model
   const st = stance(model)
   const tone = TONE[summary.tone]
@@ -32,8 +33,9 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
   const counts = tfCounts(model)
   const zone = meterZone(meter)
   return (
-    <section aria-label="Kesimpulan market" className="relative overflow-hidden rounded-2xl border border-white/[0.08] bg-[#0b100e] p-5 sm:p-6"
+    <section aria-label="Kesimpulan market" className="relative rounded-2xl border border-white/[0.08] bg-[#0b100e] p-5 sm:p-6"
       style={{ backgroundImage: `radial-gradient(120% 90% at 0% 0%, ${tone.hex}1f, transparent 55%)`, boxShadow: `inset 0 1px 0 0 ${tone.hex}55` }}>
+      <GuideTip guide="summary" className="absolute right-3 top-3 z-10" />
       <div className="grid gap-5 md:grid-cols-[minmax(0,1fr)_220px]">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -59,64 +61,6 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
 
       {!model.marketClosed && model.regime && <div className="mt-4"><BiasLadder model={model} compact /></div>}
 
-      {guide.steps.length > 0 && (
-        <div className="mt-4 rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
-          <div className="flex items-center justify-between gap-2">
-            <p className="flex items-center gap-1.5 text-[11px] font-semibold text-white/65"><ListChecks size={13} aria-hidden="true" /> Kesiapan entry</p>
-            <a href="#mapping-guide" className="text-[11px] font-semibold text-white/45 hover:text-primary">Panduan lengkap ↓</a>
-          </div>
-          <div className="mt-2 grid grid-cols-[auto_1fr] items-center gap-3">
-            <div className="text-center">
-              <p className="text-2xl font-semibold tabular-nums leading-none">{guide.met}<span className="text-sm text-white/40">/{guide.steps.length}</span></p>
-              <p className="mt-0.5 text-[10px] text-white/40">syarat</p>
-            </div>
-            <ol className="grid grid-cols-3 gap-1.5" aria-label="Fase kesiapan">
-              {PHASES.map((phase, i) => {
-                const steps = guide.steps.filter(step => (phase.steps as readonly string[]).includes(step.key))
-                const st = STATUS[phaseStatus(steps)]
-                return (
-                  <li key={phase.key} className={`relative rounded-lg px-2 py-1.5 ring-1 ring-inset ${st.ring}`} title={steps.map(step => `${step.title}: ${STATUS[step.status].label}`).join(' · ')}>
-                    <p className={`flex items-center gap-1 text-[11px] font-semibold ${st.text}`}><st.Icon size={11} aria-hidden="true" />{i + 1}. {phase.title}</p>
-                    <span className="mt-1 flex gap-0.5" aria-hidden="true">{steps.map(step => <span key={step.key} className={`h-1 flex-1 rounded-full ${STATUS[step.status].dot}`} />)}</span>
-                  </li>
-                )
-              })}
-            </ol>
-          </div>
-          <p className="mt-2.5 text-xs leading-snug text-white/70"><b className="font-semibold text-white/85">Yang ditunggu:</b> {guide.next}</p>
-          {guide.scalp && (
-            <p className="mt-2 flex items-start gap-1.5 rounded-lg bg-amber-400/[0.08] px-2.5 py-1.5 text-[11px] leading-snug text-amber-200 ring-1 ring-inset ring-amber-400/20">
-              <Zap size={12} aria-hidden="true" className="mt-0.5 shrink-0" />
-              <span><b className="font-semibold">Scalp tipis {guide.scalp.plan.side.toUpperCase()}</b> di {guide.scalp.plan.area} · SL {fmt(guide.scalp.plan.stop)} · TP1 {fmt(guide.scalp.plan.targets[0].price)}. {guide.scalp.note}</span>
-            </p>
-          )}
-        </div>
-      )}
-
-      {summary.watch.length > 0 && (
-        <div className="mt-4">
-          <p className="mb-1.5 text-[11px] font-semibold text-white/55">Zona yang dipantau</p>
-          <div className="grid gap-2 sm:grid-cols-2">
-            {summary.watch.map(item => {
-              const demand = item.zone.kind === 'demand'
-              const close = item.zone.distance === 0 ? 100 : Math.max(4, 100 - toPips(item.zone.distance) / 2)
-              return (
-                <button key={item.zone.id} type="button" onClick={() => onFocusZone(item.zone.id)}
-                  className={`group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${demand ? 'border-emerald-400/25 bg-emerald-400/[0.05] hover:bg-emerald-400/[0.1]' : 'border-red-400/25 bg-red-400/[0.05] hover:bg-red-400/[0.1]'}`}>
-                  <span className="min-w-0 flex-1">
-                    <span className={`block text-[11px] font-semibold ${demand ? 'text-emerald-300' : 'text-red-300'}`}>{item.role} · {item.zone.label}</span>
-                    <span className="block text-[15px] font-semibold tabular-nums text-white">{fmt(item.zone.low)} – {fmt(item.zone.high)}</span>
-                    <span className="mt-1.5 block h-1 rounded-full bg-white/[0.08]" aria-hidden="true"><span className={`block h-full rounded-full ${demand ? 'bg-emerald-400' : 'bg-red-400'}`} style={{ width: `${close}%` }} /></span>
-                    <span className="mt-1 block text-[11px] text-white/55">{zoneAway(item.zone)} · {item.zone.strengthLabel.toLowerCase()} · batal bila close {demand ? '<' : '>'} {fmt(item.zone.distal)}</span>
-                  </span>
-                  <Crosshair size={16} aria-hidden="true" className="shrink-0 text-white/40 group-hover:text-primary" />
-                </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
-
       <div className="mt-4 grid grid-cols-2 gap-2 lg:grid-cols-4">
         <Chip label="Bias hari ini" value={dirWord[dayBias.direction]} tone={TONE[dayBias.direction]} sub={dayBias.summary} />
         <Chip label="Kondisi M15" value={regimeText(regime)} tone={regimeTone(regime?.state)}
@@ -138,5 +82,39 @@ export function SummaryCard({ model, onFocusZone }: { model: MappingModel; onFoc
         </details>
       )}
     </section>
+  )
+}
+
+/** Zona yang dipantau panduan entry (setup utama + hambatan/target), ditaruh di bawah chart. */
+export function WatchZonesCard({ model, onFocusZone }: { model: MappingModel; onFocusZone: (id: string) => void }) {
+  const { summary, guide } = model
+  return (
+    <Panel title="Zona yang dipantau" icon={Radar} guide="watch">
+      {summary.watch.length ? (
+        <div className="grid gap-2 sm:grid-cols-2">
+          {summary.watch.map(item => {
+            const demand = item.zone.kind === 'demand'
+            const close = item.zone.distance === 0 ? 100 : Math.max(4, 100 - toPips(item.zone.distance) / 2)
+            return (
+              <button key={item.zone.id} type="button" onClick={() => onFocusZone(item.zone.id)}
+                className={`group flex items-center justify-between gap-3 rounded-xl border px-3 py-2.5 text-left transition-colors ${demand ? 'border-emerald-400/25 bg-emerald-400/[0.05] hover:bg-emerald-400/[0.1]' : 'border-red-400/25 bg-red-400/[0.05] hover:bg-red-400/[0.1]'}`}>
+                <span className="min-w-0 flex-1">
+                  <span className={`block text-[11px] font-semibold ${demand ? 'text-emerald-300' : 'text-red-300'}`}>{item.role} · {item.zone.label}</span>
+                  <span className="block text-[15px] font-semibold tabular-nums text-white">{fmt(item.zone.low)} – {fmt(item.zone.high)}</span>
+                  <span className="mt-1.5 block h-1 rounded-full bg-white/[0.08]" aria-hidden="true"><span className={`block h-full rounded-full ${demand ? 'bg-emerald-400' : 'bg-red-400'}`} style={{ width: `${close}%` }} /></span>
+                  <span className="mt-1 block text-[11px] text-white/55">{zoneAway(item.zone)} · {item.zone.strengthLabel.toLowerCase()} · batal bila close {demand ? '<' : '>'} {fmt(item.zone.distal)}</span>
+                </span>
+                <Crosshair size={16} aria-hidden="true" className="shrink-0 text-white/40 group-hover:text-primary" />
+              </button>
+            )
+          })}
+        </div>
+      ) : <p className="rounded-xl border border-dashed border-white/10 px-3 py-4 text-sm text-white/50">Belum ada zona yang dipantau — menunggu zona M15/M30 searah.</p>}
+      {guide.scalp && (
+        <p className="mt-2 rounded-lg bg-amber-400/[0.08] px-3 py-2 text-[11px] leading-snug text-amber-200 ring-1 ring-inset ring-amber-400/20">
+          <b className="font-semibold">Scalp tipis {guide.scalp.plan.side.toUpperCase()}</b> di {guide.scalp.plan.area} · SL {fmt(guide.scalp.plan.stop)} · TP1 {fmt(guide.scalp.plan.targets[0].price)}. {guide.scalp.note}
+        </p>
+      )}
+    </Panel>
   )
 }

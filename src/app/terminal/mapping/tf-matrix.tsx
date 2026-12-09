@@ -76,7 +76,7 @@ export function TimeframeMatrix({ model, bars }: { model: MappingModel; bars: Pa
           : `Bias ${bias}, timeframe kecil belum tegas — tunggu M5/M1 ikut ${bias}.`
 
   return (
-    <Panel title="Peta timeframe" icon={Radio}
+    <Panel title="Peta timeframe" icon={Radio} guide="timeframes"
       info="Tiap baris = satu timeframe. Garis mini = 30 candle terakhir (putus-putus biru = rata-rata 20 candle). Arah: bullish bila rata-rata menanjak dan harga di atasnya, bearish bila sebaliknya. Kolom terakhir membandingkan dengan bias hari ini. Klik baris untuk cara memakai timeframe itu.">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
         <div>
