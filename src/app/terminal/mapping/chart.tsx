@@ -20,8 +20,8 @@ const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', 
 const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
-export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean; solid?: boolean; group?: 'levels' | 'range' | 'plan' }
-export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean; range: boolean; plan: boolean }
+export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean; solid?: boolean; group?: 'levels' | 'range' }
+export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean; range: boolean }
 export type ZoneInput = Omit<ChartZone, 'start' | 'selected' | 'hovered'> & { baseTime: number; detail: string }
 
 type Props = {
@@ -192,7 +192,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
   }, [size])
 
   // ── level harian (price line). Kunci string mencegah pembuatan ulang tiap render. ──
-  const shownLevels = levels.filter(level => level.group === 'range' ? layers.range : level.group === 'plan' ? layers.plan : layers.levels)
+  const shownLevels = levels.filter(level => level.group === 'range' ? layers.range : layers.levels)
   const levelKey = shownLevels.length ? JSON.stringify(shownLevels.map(level => [level.title, Number(level.price.toFixed(2)), level.color, !!level.dashed, !!level.solid])) : ''
   useEffect(() => {
     const series = candleRef.current

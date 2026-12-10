@@ -211,3 +211,21 @@ export async function recordAlertLog(entries: AlertLogEntry[], lastCheck?: Alert
     await c.from('terminal_alert_state').upsert({ id: LOG_ROW_ID, state: next, updated_at: new Date().toISOString() })
   } catch { /* gagal-diam */ }
 }
+
+// ── Pengaturan Mapping (server): saklar zona M5 yang diikuti notifikasi cron ──
+export type MappingSettings = { m5Zones: boolean }
+const SETTINGS_ROW_ID = 'mapping_settings'
+
+export async function getMappingSettings(): Promise<MappingSettings> {
+  const c = client(); if (!c) return { m5Zones: false }
+  try {
+    const { data } = await c.from('terminal_alert_state').select('state').eq('id', SETTINGS_ROW_ID).maybeSingle()
+    return { m5Zones: (data?.state as Partial<MappingSettings> | null)?.m5Zones === true }
+  } catch { return { m5Zones: false } }
+}
+
+export async function setMappingSettings(settings: MappingSettings): Promise<void> {
+  const c = client(); if (!c) throw new Error('Supabase service key belum diset')
+  const { error } = await c.from('terminal_alert_state').upsert({ id: SETTINGS_ROW_ID, state: settings, updated_at: new Date().toISOString() })
+  if (error) throw new Error(`Supabase write: ${error.message}`)
+}

@@ -8,7 +8,7 @@ import { regimeSeries, regimeVerdict, type RegimeResult, type RegimeVerdict } fr
 import { marketSummary, type MarketSummary } from './summary'
 import { clamp } from './core'
 import { alignment, dayBias, dominantBias, readTimeframe, type Bias, type DayBias, type TfRead } from './trend'
-import { detectZones, rankZones, zoneReaction, type MapZone, type RankedZone, type ZoneReaction } from './zones'
+import { detectZones, rankM5Zones, rankZones, zoneReaction, type MapZone, type RankedZone, type ZoneReaction } from './zones'
 
 // Scalper: zona dicari di M15 & M30, entry dikonfirmasi di M1/M5.
 export const ZONE_TFS: MapTF[] = ['M15', 'M30']
@@ -28,6 +28,8 @@ export type MappingModel = {
   refAtr: number
   zonesByTf: Partial<Record<MapTF, MapZone[]>>
   ranked: RankedZone[]
+  /** Zona M5 (opsional, kosong bila dimatikan). `confluence` terisi = berada di dalam zona M15/M30. */
+  m5Zones: RankedZone[]
   reads: TfRead[]
   bias: Bias
   /** Bias hari ini (D1/H4/H1/Pivot): acuan arah tunggal untuk semua kartu. */
@@ -69,6 +71,7 @@ export function buildMappingModel(
   calendar: ModelEvent[],
   now: number,
   cost = 0.3,
+  options: { m5Zones?: boolean } = {},
 ): MappingModel {
   const closed: Partial<Record<MapTF, Bar[]>> = {}
   for (const [tf, list] of Object.entries(bars) as [MapTF, Bar[]][]) closed[tf] = closedBars(list, tf, now)
@@ -87,6 +90,11 @@ export function buildMappingModel(
   const zonesByTf: Partial<Record<MapTF, MapZone[]>> = {}
   for (const tf of ZONE_TFS) if (closed[tf]?.length) zonesByTf[tf] = detectZones(closed[tf]!, tf)
   const ranked = price ? rankZones(zonesByTf, price, refAtr, 3) : []
+  let m5Zones: RankedZone[] = []
+  if (options.m5Zones && closed.M5?.length) {
+    zonesByTf.M5 = detectZones(closed.M5, 'M5')
+    m5Zones = price ? rankM5Zones(zonesByTf.M5, ZONE_TFS.flatMap(tf => zonesByTf[tf] ?? []), price, refAtr) : []
+  }
 
   const reads = MATRIX_TFS.flatMap(tf => {
     const read = closed[tf] ? readTimeframe(closed[tf]!, tf) : null
@@ -141,5 +149,5 @@ export function buildMappingModel(
 
   // Notifikasi sentuh zona = harga di area entry versi panduan (sudah searah bias hari ini).
   const touchOk = guide.touch ?? guide.scalp?.touch ?? null
-  return { guide, meter, touch: touchOk, dayBias: today, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
+  return { guide, meter, touch: touchOk, dayBias: today, price, priceSource, quoteFresh, marketClosed, fresh, staleTfs, refAtr, zonesByTf, ranked, m5Zones, reads, bias, align, regime, verdict, fomo, levels, news, nextNews, reaction, summary }
 }

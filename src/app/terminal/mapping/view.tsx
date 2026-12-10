@@ -12,7 +12,7 @@ import { MappingChart, type ChartLayers, type ChartLevel, type ZoneInput } from 
 import { useMappingFeed } from './use-mapping-feed'
 import { EntryGuideCard } from './guide-card'
 import { DailyRangeCard } from './daily-range-card'
-import { AlertCenter } from './alert-center'
+import { AlertCenter, authed } from './alert-center'
 import { LevelsCard } from './levels-card'
 import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './sections'
 import { SummaryCard, WatchZonesCard } from './summary-card'
@@ -28,11 +28,12 @@ function zoneDetail(zone: MapZone) {
 
 export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
   const [chartTf, setChartTf] = useState<MapTF>('M15')
-  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true, plan: true })
+  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true })
   const [scope, setScope] = useState<ZoneScope>('relevant')
   const [showBroken, setShowBroken] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
+  const [m5Zones, setM5Zones] = useState(false)
   const feed = useMappingFeed(true)
 
   // Jam halaman 10 detik: cukup untuk status "candle tertutup" tanpa render tiap detik.
@@ -41,19 +42,36 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
     return () => clearInterval(id)
   }, [])
 
+  // Saklar zona M5: tersimpan di browser; untuk admin juga di server supaya notifikasi cron mengikutinya.
+  useEffect(() => {
+    const first = setTimeout(() => {
+      setM5Zones(localStorage.getItem('mapping-m5-zones') === '1')
+      if (isAdmin) void authed('/api/admin/mapping-settings').then(r => r.json()).then(body => {
+        if (body?.ok) { setM5Zones(!!body.m5Zones); localStorage.setItem('mapping-m5-zones', body.m5Zones ? '1' : '0') }
+      }).catch(() => null)
+    }, 0)
+    return () => clearTimeout(first)
+  }, [isAdmin])
+  const toggleM5 = useCallback(() => {
+    const next = !m5Zones
+    setM5Zones(next)
+    localStorage.setItem('mapping-m5-zones', next ? '1' : '0')
+    if (isAdmin) void authed('/api/admin/mapping-settings', { method: 'POST', body: JSON.stringify({ m5Zones: next }) }).catch(() => null)
+  }, [m5Zones, isAdmin])
+
   const { bars, quote, calendar } = feed
-  const model = useMemo(() => buildMappingModel(bars, quote, calendar, now, (quote?.spread ?? 0.2) + (mappingCost ?? 0)),
-    [bars, quote, calendar, now])
+  const model = useMemo(() => buildMappingModel(bars, quote, calendar, now, (quote?.spread ?? 0.2) + (mappingCost ?? 0), { m5Zones }),
+    [bars, quote, calendar, now, m5Zones])
 
   // Zona untuk chart: "relevan" = hasil peringkat; "semua" = semua zona aktif (tanpa tumpang tindih).
   const chartZones = useMemo<ZoneInput[]>(() => {
-    const toInput = (zone: MapZone, strength: number): ZoneInput => ({
+    const toInput = (zone: MapZone & { label?: string }, strength: number): ZoneInput => ({
       id: zone.id, kind: zone.kind, low: zone.low, high: zone.high, status: zone.status, baseTime: zone.baseTime,
-      label: `${zone.kind === 'demand' ? 'Demand' : 'Supply'} ${zone.tf}${zone.status === 'broken' ? ' · rusak' : ` · ${strength >= 60 ? 'Kuat' : strength >= 35 ? 'Sedang' : 'Lemah'}`}`,
+      label: `${zone.label ?? `${zone.kind === 'demand' ? 'Demand' : 'Supply'} ${zone.tf}`}${zone.status === 'broken' ? ' · rusak' : ` · ${strength >= 60 ? 'Kuat' : strength >= 35 ? 'Sedang' : 'Lemah'}`}`,
       detail: zoneDetail(zone),
     })
     let list: ZoneInput[]
-    if (scope === 'relevant') list = model.ranked.map(zone => toInput(zone, zone.strength))
+    if (scope === 'relevant') list = [...model.ranked, ...model.m5Zones].map(zone => toInput(zone, zone.strength))
     else {
       const active = ZONE_TFS.flatMap(tf => model.zonesByTf[tf] ?? []).filter(zone => zone.status !== 'broken')
         .map(zone => ({ zone, strength: zoneStrength(zone) })).sort((a, b) => b.strength - a.strength)
@@ -63,14 +81,14 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
         kept.push(item)
         if (kept.length >= 16) break
       }
-      list = kept.map(item => toInput(item.zone, item.strength))
+      list = [...kept.map(item => toInput(item.zone, item.strength)), ...model.m5Zones.map(zone => toInput(zone, zone.strength))]
     }
     if (showBroken) {
       const broken = (model.zonesByTf[chartTf] ?? []).filter(zone => zone.status === 'broken').slice(-8)
       list = [...list, ...broken.map(zone => toInput(zone, 0))]
     }
     return list
-  }, [model.ranked, model.zonesByTf, scope, showBroken, chartTf])
+  }, [model.ranked, model.m5Zones, model.zonesByTf, scope, showBroken, chartTf])
 
   const regimeRange = model.regime?.range ?? null
   const levels = useMemo<ChartLevel[]>(() => {
@@ -84,18 +102,8 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
       out.push({ price: regimeRange.high, title: 'Range atas', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
       out.push({ price: regimeRange.low, title: 'Range bawah', color: 'rgba(125,211,252,0.85)', dashed: true, group: 'range' })
     }
-    // Rencana trade: garis Entry / SL / TP. Tebal & penuh saat harga sudah di area, putus-putus bila masih rencana.
-    const live = model.touch
-    const plan = live?.counter || (live && !model.guide.touch) ? model.guide.scalp?.plan : model.guide.plan ?? model.guide.scalp?.plan
-    if (plan) {
-      const inArea = !!live
-      const tag = plan.counter ? ' scalp' : ''
-      out.push({ price: plan.entry, title: `Entry ${plan.side.toUpperCase()}${tag}`, color: 'rgba(255,255,255,0.85)', dashed: !inArea, solid: inArea, group: 'plan' })
-      out.push({ price: plan.stop, title: `SL −${plan.stopPips}p`, color: 'rgba(248,113,113,0.95)', dashed: !inArea, solid: inArea, group: 'plan' })
-      plan.targets.forEach((target, i) => out.push({ price: target.price, title: `TP${i + 1} +${target.pips}p`, color: i === 0 ? 'rgba(52,211,153,0.95)' : 'rgba(52,211,153,0.6)', dashed: !inArea, solid: inArea, group: 'plan' }))
-    }
     return out
-  }, [model.levels, model.touch, model.guide, regimeRange, chartTf])
+  }, [model.levels, regimeRange, chartTf])
   const rangeBox = useMemo(() => regimeRange && model.regime && TF_MS[chartTf] <= TF_MS.H1
     ? { low: regimeRange.low, high: regimeRange.high, start: model.regime.closedAt - 12 * TF_MS.M15 } : null, [regimeRange, model.regime, chartTf])
 
@@ -177,11 +185,13 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
                 </div>
               </div>
               <div role="group" aria-label="Layer chart" className="flex flex-wrap gap-1.5">
-                {([['zones', 'Zona'], ['plan', model.guide.plan || model.guide.scalp ? 'Entry · SL · TP' : 'Entry · SL · TP (belum ada)'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={layers[key]} disabled={(key === 'range' && !regimeRange) || (key === 'plan' && !model.guide.plan && !model.guide.scalp)} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
-                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : key === 'plan' ? 'border-amber-400/40 bg-amber-400/10 text-amber-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
+                <button type="button" aria-pressed={m5Zones} onClick={toggleM5}
+                  className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${m5Zones ? 'border-violet-400/40 bg-violet-400/10 text-violet-200' : 'border-white/10 text-white/45 hover:text-white/80'}`}>Zona M5 {m5Zones ? 'aktif' : 'mati'}</button>
+                {([['zones', 'Zona'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={layers[key]} disabled={(key === 'range' && !regimeRange)} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
                 ))}
-                {ZONE_TFS.includes(chartTf) && (
+                {(ZONE_TFS.includes(chartTf) || (m5Zones && chartTf === 'M5')) && (
                   <button type="button" aria-pressed={showBroken} onClick={() => setShowBroken(value => !value)}
                     className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${showBroken ? 'border-white/30 bg-white/[0.08] text-white/85' : 'border-white/10 text-white/45 hover:text-white/80'}`}>Zona rusak {chartTf}</button>
                 )}

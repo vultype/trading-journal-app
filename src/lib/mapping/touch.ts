@@ -44,7 +44,12 @@ export function zonePlan(zone: RankedZone, ranked: RankedZone[], price: number |
 export function zoneTouchSignals(model: MappingModel, recent: Bar[]): ZoneTouchSignal[] {
   const atr = model.regime?.metrics.atr ?? 3
   const bias = model.dayBias.direction
-  return touchedZones(model.ranked, model.price, recent).map(zone => {
+  // Zona M5 hanya memicu notifikasi bila berada di dalam zona M15/M30 (konfluensi);
+  // sinyal zona besar yang sama dibuang supaya satu sentuhan = satu notif yang presisi.
+  const nested = touchedZones(model.m5Zones.filter(zone => zone.confluence.length), model.price, recent)
+  const parents = touchedZones(model.ranked, model.price, recent)
+    .filter(zone => !nested.some(child => child.kind === zone.kind && child.low <= zone.high && zone.low <= child.high))
+  return [...nested, ...parents].map(zone => {
     const direction = zone.kind === 'demand' ? 'bullish' as const : 'bearish' as const
     const counter = bias !== 'neutral' && bias !== direction
     // Pakai rencana panduan entry bila zonanya sama, supaya angka = tiket di dashboard.

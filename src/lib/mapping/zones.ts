@@ -218,3 +218,40 @@ export function zoneReaction(bars: Bar[], zones: MapZone[], cost = 0.3, horizon 
 }
 
 export const zoneDuration = (tf: MapTF) => TF_MS[tf]
+
+/** Bonus kekuatan zona M5 yang berada di dalam / menempel zona M15/M30 searah. */
+export const M5_NESTED_BONUS = 25
+const NEST_BUFFER = 0.3
+
+/**
+ * Zona M5 (opsional): kekuatannya naik bila menumpuk dengan zona M15/M30 aktif
+ * searah (konfluensi). Dipisah dari `rankZones` supaya tidak ditelan zona besar:
+ * tujuannya entry yang presisi di dalam zona besar.
+ */
+export function rankM5Zones(m5: MapZone[], bigger: MapZone[], price: number, refAtr: number, perSide = 3): RankedZone[] {
+  if (!(price > 0)) return []
+  const scale = refAtr > 0 ? refAtr : 1
+  const parents = bigger.filter(zone => zone.status !== 'broken')
+  const list: RankedZone[] = []
+  for (const zone of m5) {
+    if (zone.status === 'broken') continue
+    if (zone.kind === 'demand' ? zone.low > price : zone.high < price) continue
+    if (zone.kind === 'demand' ? price < zone.distal : price > zone.distal) continue
+    const confluence = [...new Set(parents.filter(big => big.kind === zone.kind && zone.low <= big.high + NEST_BUFFER && big.low <= zone.high + NEST_BUFFER).map(big => big.tf))]
+    const distance = zone.kind === 'demand' ? Math.max(0, price - zone.high) : Math.max(0, zone.low - price)
+    const strength = Math.min(100, zoneStrength(zone) + (confluence.length ? M5_NESTED_BONUS : 0))
+    list.push({
+      ...zone, strength, distance, distanceAtr: distance / scale, confluence,
+      strengthLabel: strength >= 60 ? 'Kuat' : strength >= 35 ? 'Sedang' : 'Lemah',
+      label: `${zone.kind === 'demand' ? 'Demand' : 'Supply'} M5${confluence.length ? ` dalam ${confluence.join('/')}` : ''}`,
+    })
+  }
+  list.sort((a, b) => (b.strength - b.distanceAtr * 8) - (a.strength - a.distanceAtr * 8))
+  const kept: RankedZone[] = []
+  for (const zone of list) {
+    if (kept.some(other => other.kind === zone.kind && zone.low <= other.high && other.low <= zone.high)) continue
+    if (kept.filter(other => other.kind === zone.kind).length >= perSide) continue
+    kept.push(zone)
+  }
+  return kept.sort((a, b) => a.distance - b.distance)
+}

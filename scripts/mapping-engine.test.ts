@@ -2,7 +2,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { closedBars, TF_MS, type Bar } from '../src/lib/mapping/core'
-import { detectZones, rankZones } from '../src/lib/mapping/zones'
+import { detectZones, M5_NESTED_BONUS, rankM5Zones, rankZones } from '../src/lib/mapping/zones'
 import { regimeSeries, regimeVerdict } from '../src/lib/mapping/regime'
 import { alignment, dayBias, dominantBias, readTimeframe } from '../src/lib/mapping/trend'
 import { fomoRisk } from '../src/lib/mapping/fomo'
@@ -263,4 +263,23 @@ test('sentuh zona tanpa syarat: harga / candle M5 menyentuh zona → sinyal + re
   const plan = zonePlan(demand, [demand, supply], 100.8, 2)
   assert.ok(plan.stop < 100, 'SL di bawah zona demand')
   assert.ok(plan.targets[0] > plan.entry && plan.targets[1] > plan.targets[0], 'TP di atas entry')
+})
+
+test('zona M5: bonus kekuatan hanya bila berada di dalam zona M15/M30 searah', () => {
+  const M5 = TF_MS.M5
+  const bars: Bar[] = Array.from({ length: 30 }, (_, i) => ({ t: i * M5, o: 100, h: 100.5, l: 99.5, c: 100 + (i % 2 ? 0.1 : -0.1) }))
+  bars.push({ t: 30 * M5, o: 100, h: 100.3, l: 99.4, c: 99.9 })
+  bars.push({ t: 31 * M5, o: 99.9, h: 102.5, l: 99.8, c: 102.4 })
+  bars.push({ t: 32 * M5, o: 102.4, h: 103, l: 102, c: 102.8 })
+  const m5 = detectZones(bars, 'M5').filter(zone => zone.kind === 'demand' && zone.baseTime === 30 * M5)
+  assert.equal(m5.length, 1)
+  const alone = rankM5Zones(m5, [], 103, 1)
+  assert.equal(alone[0].label, 'Demand M5')
+  assert.deepEqual(alone[0].confluence, [])
+  const parent = { ...m5[0], tf: 'M15' as const, low: 99, high: 101, proximal: 101, distal: 99 }
+  const nested = rankM5Zones(m5, [parent], 103, 1)
+  assert.equal(nested[0].label, 'Demand M5 dalam M15')
+  assert.equal(nested[0].strength, Math.min(100, alone[0].strength + M5_NESTED_BONUS))
+  // zona besar searah lain / lawan arah tidak dihitung
+  assert.deepEqual(rankM5Zones(m5, [{ ...parent, kind: 'supply' as const }], 103, 1)[0].confluence, [])
 })

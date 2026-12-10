@@ -5,7 +5,7 @@ import { barsFresh, closedBars, type Bar, type MapTF } from '@/lib/mapping/core'
 import { buildMappingModel } from '@/lib/mapping/model'
 import { zoneTouchSignals } from '@/lib/mapping/touch'
 import { advanceRegime, advanceTouch, formatMappingAlert, formatTouchAlert } from '@/lib/mapping-alert-flow'
-import { recordAlertLog, withZoneTouchState, type AlertLogEntry } from '@/lib/alert-state'
+import { getMappingSettings, recordAlertLog, withZoneTouchState, type AlertLogEntry } from '@/lib/alert-state'
 import { sendTelegram } from '@/lib/telegram'
 import { createJournalEntry, type JournalEntry } from '@/lib/setup-journal'
 import { insertJournalEntries, updateOpenJournal } from '@/lib/setup-journal-store'
@@ -37,10 +37,11 @@ export async function notifyMapping(
   const closed = Object.fromEntries(frames.map((tf, i) => [tf, closedBars(loaded[i], tf, now)])) as Record<(typeof frames)[number], Candle[]>
   // Engine yang sama dengan halaman Mapping & dashboard (src/lib/mapping): bias hari ini → M15 → timing.
   const events = Array.isArray(calendar) ? calendar.filter((e: { time?: number; title?: unknown }) => Number.isFinite(e?.time) && typeof e?.title === 'string') : []
+  const settings = await getMappingSettings()
   const model = buildMappingModel(
     Object.fromEntries(frames.map((tf, i) => [tf, loaded[i]])) as Partial<Record<MapTF, Candle[]>>,
     quote ? { price: quote.price, timestamp: quote.timestamp ?? null, marketState: quote.marketState ?? null, spread: quote.spread ?? null } : null,
-    events, now,
+    events, now, undefined, { m5Zones: settings.m5Zones },
   )
   const regime = model.regime
   const current = barsFresh(closed.M15, 'M15', now) && regime ? { status: regime.state, closedAt: regime.closedAt } : null

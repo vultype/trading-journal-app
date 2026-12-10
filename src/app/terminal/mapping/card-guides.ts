@@ -44,11 +44,11 @@ export const GUIDES = {
     ],
   },
   chart: {
-    what: 'Chart dengan zona supply/demand, range sideways, level harian, dan garis rencana trade.',
+    what: 'Chart dengan zona supply/demand, range sideways, dan level harian.',
     read: [
       'Kotak hijau = demand (calon buy), merah = supply (calon sell). Penuh = segar, putus-putus = sudah diuji.',
       'Biru putus-putus = range sideways M15.',
-      'Garis Entry / SL / TP: tebal saat harga sudah di area, putus-putus bila masih rencana.',
+      'Zona M5 (bila saklar "Zona M5" aktif): kotak kecil untuk entry presisi. Yang berlabel "dalam M15/M30" berada di dalam zona besar, jadi lebih kuat.',
     ],
     use: [
       'Cari zona M15/M30, lalu turun ke M5/M1 untuk timing.',
