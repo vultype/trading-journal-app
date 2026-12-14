@@ -1,0 +1,150 @@
+════════════════════════════════════════════════════════════════════════════════════════════════
+BACKTEST MAPPING ENGINE
+════════════════════════════════════════════════════════════════════════════════════════════════
+Sumber    : Yahoo Finance (futures emas COMEX) — BUKAN spot XAU/USD biquote
+Simbol    : GC=F
+Periode   : 2026-10-04 .. 2026-12-14 (13381 candle M5)
+Zona M5   : AKTIF
+Biaya     : 3 pip per trade (spread + slippage), dipotong dari setiap hasil
+Replay    : 12981 langkah cek dalam 9.8 detik
+Sinyal    : 1401 notifikasi sentuh zona (sesudah cooldown 1 jam/zona)
+Dinilai   : 1401 trade selesai (sisanya kena ujung data)
+
+HASIL KESELURUHAN
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  semua sinyal          1401 62%      60–65%       +19.3 pip   2.07   +27049 pip  -924.2 pip
+  Rincian penutupan: sl 523 · tp1 277 · tp2 591 · expired 10
+  Tanpa biaya: harapan 22.3 pip · dengan biaya 5 pip: 17.3 pip
+
+MENURUT KEKUATAN ZONA
+  Kalau skor kekuatan berguna, "Kuat" harus unggul jelas atas "Lemah".
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  Kuat                  695  70%      67–74%       +27.5 pip   2.8    +19100.4 pip  -576.1 pip
+  Sedang                657  54%      51–58%       +11.6 pip   1.57   +7641.6 pip  -801.8 pip
+  Lemah                 49   53%      39–66%       +6.3 pip   1.22   +306.9 pip  -567 pip
+
+MENURUT TIMEFRAME ZONA
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  M5                    789  69%      66–72%       +25.9 pip   3.56   +20396.4 pip  -186 pip
+  M30                   311  52%      46–57%       +8.7 pip   1.26   +2711.7 pip  -1326.1 pip
+  M15                   301  55%      50–61%       +13.1 pip   1.56   +3940.9 pip  -836.6 pip
+
+MENURUT STATUS ZONA
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  sudah diuji           925  56%      52–59%       +10.6 pip   1.55   +9762.5 pip  -690.2 pip
+  segar (belum diuji)   476  75%      71–79%       +36.3 pip   3.32   +17286.5 pip  -437 pip
+
+SEARAH vs LAWAN BIAS
+  Ini menguji apakah bias harian layak dipakai menyaring sinyal.
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  searah bias           932  63%      60–66%       +19.9 pip   2.08   +18517.7 pip  -893.4 pip
+  lawan bias            469  61%      57–66%       +18.2 pip   2.05   +8531.3 pip  -505.7 pip
+
+MENURUT SESI (WIB)
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  Asia                  549  59%      55–63%       +15.8 pip   1.79   +8693.6 pip  -837.3 pip
+  New York              366  61%      56–66%       +23.5 pip   2.31   +8603.7 pip  -559.5 pip
+  London                246  71%      65–76%       +25.7 pip   2.88   +6310 pip  -352.4 pip
+  Luar sesi             240  63%      56–68%       +14.3 pip   1.78   +3441.7 pip  -776.4 pip
+
+MENURUT REGIME SAAT MASUK
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  sideways              705  65%      61–68%       +19.8 pip   2.26   +13940 pip  -468 pip
+  transition            375  61%      56–66%       +19.9 pip   2      +7475.4 pip  -561.6 pip
+  bullish               166  61%      53–68%       +24.3 pip   2.21   +4038 pip  -549 pip
+  bearish               155  57%      49–64%       +10.3 pip   1.47   +1595.5 pip  -458.4 pip
+
+SAPUAN PARAMETER STOP/TARGET
+  Semua memakai sinyal yang sama persis; hanya rencana yang berubah.
+  varian                              n    menang   harapan    PF     total
+  Produksi (SL 0,1·ATR, TP1 1R + TP2) 1401 62%      +19.3 pip   2.07   +27049 pip
+  SL 0,25·ATR, TP 1R/2R               1401 63%      +23.5 pip   2.06   +32910 pip
+  SL 0,5·ATR, TP 1R/2R                1401 63%       +29 pip   1.95   +40650.1 pip
+  SL 1,0·ATR, TP 1R/2R                1401 57%      +28.6 pip   1.55   +40040.6 pip
+  SL 0,1·ATR, TP 1R/1R                1401 61%       +13 pip   1.4    +18217 pip
+  SL 0,5·ATR, TP 1,5R/3R              1401 51%      +30.8 pip   1.78   +43142.7 pip
+
+UJI KONTROL — INI BAGIAN TERPENTING
+  Pasar yang sedang tren membuat SETIAP sistem ber-TP 2R terlihat bagus.
+  Kontrol di bawah memakai geometri yang sama tapi membuang sinyal zonanya.
+
+
+  kelompok              n    menang   CI 95%       harapan    PF     total     max DD
+  sinyal asli           1401 62%      60–65%       +19.3 pip   2.07   +27049 pip  -924.2 pip
+  arah sama, waktu acak 11401 46%      44–49%       +0.3 pip   1.01   +476.8 pip  -3344.2 pip
+  arah sama, waktu acak 21401 46%      44–49%       +0.2 pip   1.01   +298.9 pip  -2536.6 pip
+  arah sama, waktu acak 31401 48%      46–51%         +4 pip   1.17   +5597 pip  -1773 pip
+  arah & waktu acak     1401 48%      45–50%       +3.5 pip   1.14   +4848.1 pip  -1584 pip
+  arah dibalik          1401 32%      29–34%       -13.6 pip   0.57   -19084 pip  -19520 pip
+  ditunda 2 jam         1393 47%      45–50%       +0.7 pip   1.03   +960.3 pip  -1618.9 pip
+  ditunda 6 jam         1386 49%      46–51%       +1.7 pip   1.07   +2294.3 pip  -2777.4 pip
+  ditunda 24 jam        1367 48%      45–50%       +2.3 pip   1.1    +3171.5 pip  -2425.2 pip
+
+  → KEUNGGULAN NYATA sinyal zona: +17.8 pip per trade
+    (harapan 19.3 pip dikurangi 1.5 pip dari kontrol "arah sama, waktu acak").
+    Kontrol itu memakai arah dan risk:reward yang sama persis, hanya waktunya diacak —
+    jadi selisihnya murni nilai dari LEVEL zonanya, bukan dari arah atau bentuk target.
+
+STABILITAS DUA PARUH PERIODE
+  Paruh 1: 2026-10-06 .. 2026-11-09 · Paruh 2: 2026-11-09 .. 2026-12-14
+  Pola yang nyata harus muncul di KEDUA paruh. Yang hanya muncul di satu paruh = kebetulan.
+
+  Kekuatan zona
+    kelompok              paruh 1                   paruh 2
+    Kuat                  n=350 73% +29.2 pip       n=345 68% +25.8 pip
+    Sedang                n=362 55% +10.2 pip       n=295 54% +13.4 pip
+    Lemah                 n=22 45% -2.7 pip         n=27 59% +13.5 pip  ← tidak konsisten
+
+  Sesi (WIB)
+    kelompok              paruh 1                   paruh 2
+    Asia                  n=304 61% +15.1 pip       n=245 57% +16.7 pip
+    New York              n=173 61% +21.2 pip       n=193 62% +25.5 pip
+    London                n=115 70% +21.3 pip       n=131 73% +29.4 pip
+    Luar sesi             n=142 66% +22 pip         n=98 57% +3.2 pip
+
+  Status zona
+    kelompok              paruh 1                   paruh 2
+    sudah diuji           n=477 56% +10.1 pip       n=448 55% +11.1 pip
+    segar                 n=257 76% +35.2 pip       n=219 75% +37.6 pip
+
+  Searah / lawan bias
+    kelompok              paruh 1                   paruh 2
+    searah bias           n=492 64% +21 pip         n=440 62% +18.6 pip
+    lawan bias            n=242 62% +14.6 pip       n=227 60% +22 pip
+
+Ketahanan regime (4338 candle M15, 302 pergantian)
+  state         jumlah run  rata-rata   terpanjang
+  transition    138         2.3 jam     11.8 jam
+  sideways      94          4.3 jam     25.8 jam
+  bearish       36          5.5 jam     13.3 jam
+  bullish       34          4.8 jam     12.0 jam
+  Run sangat pendek (<= 30 menit): 4 dari 302 (1%) — makin tinggi, makin sering label berkedip.
+
+Akurasi arah bias harian setelah 4 jam
+  kelompok      n      benar    CI 95%       rata-rata gerak searah bias
+  |skor| 2      716    44%      40–47%       -15.8 pip
+  |skor| 3      579    56%      52–60%       15.9 pip
+  |skor| 4      653    52%      49–56%       -5.2 pip
+  |skor| 5      273    57%      51–63%       14.1 pip
+  |skor| 6      909    60%      57–63%       40.0 pip
+  Catatan: sampel tumpang tindih (tiap candle M15 dihitung), jadi CI di sini terlalu sempit.
+
+Akurasi arah bias harian setelah 8 jam
+  kelompok      n      benar    CI 95%       rata-rata gerak searah bias
+  |skor| 2      716    41%      37–44%       -49.0 pip
+  |skor| 3      579    60%      56–64%       64.2 pip
+  |skor| 4      653    54%      50–58%       9.7 pip
+  |skor| 5      273    51%      45–56%       -48.5 pip
+  |skor| 6      909    58%      55–62%       84.8 pip
+  Catatan: sampel tumpang tindih (tiap candle M15 dihitung), jadi CI di sini terlalu sempit.
+
+GERAK SESUDAH SENTUHAN ZONA (sebelum biaya)
+  Gerak searah terbaik (MFE)  — median 60.1 pip · 25% teratas 102 pip · 10% teratas 151.9 pip
+  Gerak melawan terburuk (MAE) — median -21.6 pip · 25% terburuk -53.7 pip · 10% terburuk -98 pip
+  Kalau median MAE mendekati jarak stop, stop terlalu rapat untuk zona ini.
+
+KONTEKS PERIODE: emas bergerak -4446 pip dari awal ke akhir periode uji.
+  Periode satu arah membuat hasil backtest tampak lebih baik dari kenyataan jangka panjang.
+
+FREKUENSI: 20.4 notifikasi per hari kalender (31.1 per hari perdagangan).
+════════════════════════════════════════════════════════════════════════════════════════════════

@@ -39,6 +39,16 @@ export const SETUP_TTL = 8 * 3_600_000
 const pips = (distance: number) => Math.round(distance * 100) / 10
 const round = (v: number) => Math.round(v * 100) / 100
 
+/**
+ * Hasil saat stop breakeven kena SESUDAH TP1.
+ *
+ * Aturannya: separuh posisi keluar di TP1, separuh sisanya keluar di entry (BE).
+ * Jadi hasilnya setengah TP1, BUKAN TP1 penuh. Versi sebelumnya mencatat TP1
+ * penuh dan exitPrice = TP1, padahal harga keluarnya adalah entry — itu
+ * menggelembungkan statistik pips setiap kali harga menyentuh TP1 lalu balik.
+ */
+const beResult = (entry: number, tp1: number) => pips(Math.abs(tp1 - entry)) / 2
+
 export function createJournalEntry(input: {
   at: number
   direction: 'bullish' | 'bearish'
@@ -105,7 +115,7 @@ export function evaluateJournalEntry(entry: JournalEntry, m5: Bar[], now: number
     const hitTp1 = buy ? best >= tp1 : best <= tp1
     if (hitStop) {
       next = be
-        ? { ...next, status: 'tp1', closedAt: bar.t, exitPrice: tp1, resultPips: pips(Math.abs(tp1 - price)) }
+        ? { ...next, status: 'tp1', closedAt: bar.t, exitPrice: price, resultPips: beResult(price, tp1) }
         : { ...next, status: 'sl', closedAt: bar.t, exitPrice: stop, resultPips: -pips(Math.abs(price - stop)) }
       break
     }
@@ -122,7 +132,10 @@ export function evaluateJournalEntry(entry: JournalEntry, m5: Bar[], now: number
     const floating = last !== undefined ? pips((last - price) * dir) : undefined
     if (now - entry.at >= SETUP_TTL) {
       next = tp1At
-        ? { ...next, status: 'tp1', closedAt: now, exitPrice: tp1, resultPips: pips(Math.abs(tp1 - price)) }
+        // Separuh keluar di TP1, separuh di harga terakhir saat kedaluwarsa.
+        ? { ...next, status: 'tp1', closedAt: now, exitPrice: last, resultPips: last === undefined
+            ? beResult(price, tp1)
+            : Math.round((pips(Math.abs(tp1 - price)) / 2 + pips((last - price) * dir) / 2) * 10) / 10 }
         : { ...next, status: 'expired', closedAt: now, exitPrice: last, resultPips: floating }
     } else if (floating !== undefined) next.resultPips = floating
   }

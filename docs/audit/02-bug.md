@@ -19,6 +19,7 @@ Status bukti:
 | BUG-01 | **Tinggi** | TERBUKTI | `src/lib/mapping/guide.ts:355`, `src/lib/mapping/touch.ts:56` | `touch.ts` membandingkan `model.guide.touch.zone.id` dengan `MapZone.id`. Id panduan selalu diberi awalan mode (`trend:buy:M15:demand:123`), id zona tidak (`M15:demand:123`), jadi **tidak pernah cocok**. | Entry/SL/TP di **Telegram dan jurnal selalu memakai `zonePlan()` cadangan**, bukan rencana yang tampil di kartu Panduan Entry. Angka di notifikasi berbeda dari angka di layar — persis hal yang komentar di kode itu janjikan tidak terjadi. | `GuideTouch` dapat field `zoneId` berisi id `MapZone` asli (null untuk area tepi range / batas breakout). Perbandingan memakai field itu. Tes regresi: `scripts/mapping-engine.test.ts`. |
 | BUG-02 | Sedang | TERBUKTI | `src/lib/mapping/touch.ts:16` | Buffer sentuhan zona dipatok $0,30 (3 pips) untuk semua zona. | Zona M5 bisa setipis 3 pips; buffer $0,30 di tiap sisi membuat area pemicu **3× lebih lebar dari zonanya**. Notifikasi menyala saat harga masih jelas di luar zona. Baru jadi masalah sejak zona M5 ditambahkan. | `touchBuffer()`: `min(0,30; max(0,10; 0,5 × lebar zona))`. Zona tebal tetap $0,30, zona tipis menyempit. |
 | BUG-03 | Sedang | TERBUKTI | `src/lib/setup-journal.ts:84` | `const [tp1, tp2 = tp1] = targets` tanpa penjagaan. Bila `targets` kosong atau berisi `NaN`, semua perbandingan `best >= tp1` jadi `false`. | Setup diam-diam **tidak pernah dinilai**: tidak kena TP, tidak kena SL, hanya menggantung sampai kedaluwarsa 8 jam dan tercatat sebagai hasil `undefined`. Statistik win rate ikut salah. | Penjagaan `Number.isFinite` di awal; setup diberi catatan "Rencana tidak lengkap" daripada dinilai dengan NaN. |
+| BUG-11 | **Tinggi** | TERBUKTI | `src/lib/setup-journal.ts:108` | Saat stop breakeven kena SESUDAH TP1, hasil dicatat `resultPips = \|tp1 − entry\|` (TP1 **penuh**) dan `exitPrice = tp1`. Padahal harga keluarnya adalah entry. | Setiap setup yang menyentuh TP1 lalu balik ke entry tercatat untung penuh 1R, bukan separuh. Di backtest ini terjadi pada 171 dari 843 trade dan menggelembungkan harapan dari +12,5 jadi +19,1 pip — **53% terlalu optimistis**. Statistik jurnal live kena hal yang sama. | Separuh posisi keluar di TP1, separuh di breakeven → hasil = setengah TP1, `exitPrice` = entry. Hal yang sama diperbaiki untuk kedaluwarsa sesudah TP1. Dua tes di `scripts/setup-journal.test.ts`. |
 | BUG-04 | Rendah | DUGAAN | `src/lib/setup-journal-store.ts:35` | `updateOpenJournal` mengambil `settled=false` `limit(50)` **tanpa urutan**. Urutan baris Postgres tidak dijamin. | Bila setup terbuka lebih dari 50, sebagian bisa tidak pernah dievaluasi — statusnya macet di "Berjalan" selamanya. | Ditambah `order('created_at', ascending)` dan batas dinaikkan ke 100: yang tertua selalu diproses lebih dulu. |
 
 ---
@@ -53,15 +54,12 @@ Butuh akses produksi. Langkah yang perlu **kamu** lakukan:
 
 ---
 
-## D. Yang paling penting untuk langkah berikutnya
+## D. Sudah terjawab oleh backtest
 
-Semua temuan di atas adalah bug **logika**. Pertanyaan yang jauh lebih besar —
-apakah zona, regime, dan bias ini benar-benar punya daya prediksi — **belum
-terjawab** dan tidak bisa dijawab dengan membaca kode. Komentar jujur di
-`src/lib/mapping/zones.ts:15-18` sudah mengakui bahwa uji ulang sebelumnya tidak
-menemukan keunggulan entry pada sentuhan pertama zona.
+Harness `scripts/backtest/` sudah dibangun dan dijalankan. Hasil lengkapnya ada di
+[01-akurasi.md](01-akurasi.md). Ringkasnya: **zonanya memang bekerja** (+10,9 pip
+per trade di atas kontrol arah-sama-waktu-acak), tapi **bias harian hampir tidak
+berguna** dan **stop produksi terlalu rapat**.
 
-Langkah yang paling berdampak: bangun harness backtest (`scripts/backtest/`) yang
-memutar ulang `buildMappingModel` candle demi candle pada data historis, lalu ukur
-expectancy dalam pips setelah spread. Tanpa itu, semua parameter (ambang 60/45/35,
-bobot kekuatan zona, SL `0,1·ATR`) masih tebakan yang rapi — bukan hasil kalibrasi.
+Backtest itu juga yang menemukan BUG-11 — bug yang tidak terlihat dari membaca kode,
+karena baru kelihatan salah saat angkanya dijumlahkan.

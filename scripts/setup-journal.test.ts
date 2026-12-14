@@ -33,12 +33,23 @@ test('BUY kena SL dulu → SL, pips negatif', () => {
   assert.equal(e.resultPips, -15)
 })
 
-test('TP1 lalu kembali ke entry → selesai TP1 (SL pindah ke BE)', () => {
+test('TP1 lalu kembali ke entry → selesai TP1, hasilnya SETENGAH TP1', () => {
+  // Separuh posisi keluar di TP1 (+15 pip), separuh di breakeven (0) → +7,5 pip.
+  // Mencatat +15 penuh menggelembungkan statistik: harga keluarnya entry, bukan TP1.
   const after = [bar(0, 99.8, 101.6), bar(1, 99.9, 101)]
   const e = evaluateJournalEntry(base(), [...history, ...after], T0 + 2 * M5)
   assert.equal(e.status, 'tp1')
   assert.equal(e.closedAt, T0 + M5)
-  assert.equal(e.resultPips, 15)
+  assert.equal(e.resultPips, 7.5)
+  assert.equal(e.exitPrice, 100) // keluar di entry, bukan di TP1
+})
+
+test('kedaluwarsa setelah TP1 → separuh di TP1, separuh di harga terakhir', () => {
+  // TP1 kena di candle pertama, lalu harga menggantung di 100,5 sampai 8 jam lewat.
+  const after = [bar(0, 99.8, 101.6, 100.5)]
+  const e = evaluateJournalEntry(base(), [...history, ...after], T0 + SETUP_TTL)
+  assert.equal(e.status, 'tp1')
+  assert.equal(e.resultPips, 10) // (15 + 5) / 2
 })
 
 test('candle TP1 sendiri tidak menutup di BE; masih berjalan setelah TP1', () => {
