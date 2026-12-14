@@ -43,11 +43,26 @@ export const GUIDES = {
       'Klik baris untuk cara memakai timeframe itu.',
     ],
   },
+  structure: {
+    what: 'Struktur market: swing HH/HL/LH/LL, BOS, CHoCH, dan trendline. Mengikuti timeframe chart yang sedang dipilih.',
+    read: [
+      'HH/HL hijau = puncak & lembah makin tinggi (struktur naik). LH/LL merah = makin rendah (struktur turun).',
+      'BOS = harga menembus swing SEARAH tren → tren berlanjut. CHoCH (kuning) = menembus swing BERLAWANAN tren → struktur berbalik.',
+      'Penembusan dihitung dari CLOSE, bukan wick. Wick yang melewati level = sapuan likuiditas, bukan perubahan struktur.',
+      '"Tembus ke atas / ke bawah" = level yang akan memicu BOS/CHoCH berikutnya.',
+    ],
+    use: [
+      'Pakai sebagai konteks, bukan sinyal: CHoCH itu peringatan, bukan izin masuk.',
+      'Setup terbaik: CHoCH di timeframe kecil TEPAT di dalam zona M15/M30 searah bias hari ini.',
+      'Garis manual: klik "+ Garis manual", lalu klik dua titik di chart. Tersimpan di browser ini, per timeframe.',
+    ],
+  },
   chart: {
     what: 'Chart dengan zona supply/demand, range sideways, dan level harian.',
     read: [
       'Kotak hijau = demand (calon buy), merah = supply (calon sell). Penuh = segar, putus-putus = sudah diuji.',
       'Biru putus-putus = range sideways M15.',
+      'Layer Struktur & Trendline menggambar BOS/CHoCH dan garis tren di chart.',
       'Zona M5 (bila saklar "Zona M5" aktif): kotak kecil untuk entry presisi. Yang berlabel "dalam M15/M30" berada di dalam zona besar, jadi lebih kuat.',
     ],
     use: [

@@ -14,6 +14,7 @@ import {
 } from 'lightweight-charts'
 import { emaSeries, sessionVwap, TF_MS, type Bar, type MapTF } from '@/lib/mapping/core'
 import { ZonePrimitive, type ChartZone } from './zone-primitive'
+import { StructurePrimitive, type StructureLayer } from './structure-primitive'
 
 const seconds = (value: number) => Math.floor(value / 1000) as UTCTimestamp
 const date = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'short', timeZone: 'Asia/Jakarta' })
@@ -21,7 +22,7 @@ const dateTime = new Intl.DateTimeFormat('id-ID', { day: 'numeric', month: 'shor
 const clock = new Intl.DateTimeFormat('id-ID', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Jakarta' })
 
 export type ChartLevel = { price: number; title: string; color: string; dashed?: boolean; solid?: boolean; group?: 'levels' | 'range' }
-export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean; range: boolean }
+export type ChartLayers = { zones: boolean; ema: boolean; vwap: boolean; levels: boolean; range: boolean; structure: boolean; trendline: boolean }
 export type ZoneInput = Omit<ChartZone, 'start' | 'selected' | 'hovered'> & { baseTime: number; detail: string }
 
 type Props = {
@@ -36,6 +37,11 @@ type Props = {
   size?: 'full' | 'compact' | 'wide'
   /** Kotak range sideways (ditampilkan bila layers.range aktif). `start` = ms candle pertama range. */
   rangeBox?: { low: number; high: number; start: number } | null
+  /** Swing, BOS/CHoCH dan trendline untuk timeframe yang sedang tampil. */
+  structure?: StructureLayer | null
+  /** Mode gambar trendline manual: klik dua titik di chart. */
+  drawing?: boolean
+  onDrawPoint?: (point: { t: number; price: number }) => void
 }
 
 const HEIGHT = { full: 'h-[420px] sm:h-[520px]', compact: 'h-[260px]', wide: 'h-[460px]' } as const
@@ -44,18 +50,21 @@ function visibleWindow(length: number, width: number, size: 'full' | 'compact' |
   return { from: Math.max(0, length - count), to: length + 3 }
 }
 
-export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSelect, size = 'full', rangeBox = null }: Props) {
+export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSelect, size = 'full', rangeBox = null, structure = null, drawing = false, onDrawPoint }: Props) {
   const host = useRef<HTMLDivElement>(null)
   const chartRef = useRef<IChartApi | null>(null)
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null)
   const emaRef = useRef<ISeriesApi<'Line'> | null>(null)
   const vwapRef = useRef<ISeriesApi<'Line'> | null>(null)
   const primitiveRef = useRef<ZonePrimitive | null>(null)
+  const structureRef = useRef<StructurePrimitive | null>(null)
+  const drawRef = useRef<{ on: boolean; emit?: (point: { t: number; price: number }) => void }>({ on: false })
   const plotted = useRef<{ tf: MapTF | null; bars: Bar[] }>({ tf: null, bars: [] })
   const selectRef = useRef(onSelect)
   const [hovered, setHovered] = useState<{ id: string; x: number; y: number; width: number } | null>(null)
 
   useEffect(() => { selectRef.current = onSelect }, [onSelect])
+  useEffect(() => { drawRef.current = { on: drawing, emit: onDrawPoint } }, [drawing, onDrawPoint])
 
   // ── buat chart sekali ──
   useEffect(() => {
@@ -81,6 +90,8 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
     const vwap = chart.addLineSeries({ color: 'rgba(251, 191, 36, 0.85)', lineWidth: 1, lineStyle: LineStyle.Dashed, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false })
     const primitive = new ZonePrimitive()
     candles.attachPrimitive(primitive)
+    const structurePrimitive = new StructurePrimitive()
+    candles.attachPrimitive(structurePrimitive)
 
     const zoneAt = (param: MouseEventParams<Time>) => {
       const point = param.point
@@ -92,6 +103,14 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
       return hit.sort((a, b) => (a.high - a.low) - (b.high - b.low))[0] ?? null
     }
     chart.subscribeClick(param => {
+      // Mode gambar: klik = titik trendline, bukan memilih zona.
+      const draw = drawRef.current
+      if (draw.on && param.point) {
+        const price = candles.coordinateToPrice(param.point.y)
+        const time = chart.timeScale().coordinateToTime(param.point.x)
+        if (price !== null && typeof time === 'number') draw.emit?.({ t: time * 1000, price })
+        return
+      }
       const zone = zoneAt(param)
       selectRef.current(zone ? zone.id : null)
     })
@@ -109,6 +128,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
     emaRef.current = ema
     vwapRef.current = vwap
     primitiveRef.current = primitive
+    structureRef.current = structurePrimitive
     return () => {
       chart.remove()
       chartRef.current = null
@@ -116,6 +136,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
       emaRef.current = null
       vwapRef.current = null
       primitiveRef.current = null
+      structureRef.current = null
       plotted.current = { tf: null, bars: [] }
     }
   }, [])
@@ -182,6 +203,17 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
     primitive.setZones(list)
   }, [zones, bars, layers.zones, layers.range, selectedId, hoveredId, boxLow, boxHigh, boxStart])
 
+  // ── struktur market → primitive ──
+  useEffect(() => {
+    const primitive = structureRef.current
+    if (!primitive) return
+    primitive.setStructure({
+      swings: layers.structure ? structure?.swings ?? [] : [],
+      breaks: layers.structure ? structure?.breaks ?? [] : [],
+      lines: layers.trendline ? structure?.lines ?? [] : [],
+    })
+  }, [structure, layers.structure, layers.trendline])
+
   // ── ukuran berubah (kartu regime diperbesar): tampilkan ulang jendela candle ──
   const lastSize = useRef(size)
   useEffect(() => {
@@ -234,7 +266,7 @@ export function MappingChart({ tf, bars, zones, levels, layers, selectedId, onSe
 
   const hoverZone = hovered ? zones.find(zone => zone.id === hovered.id) : null
   return (
-    <div className={`relative ${HEIGHT[size]}`}>
+    <div className={`relative ${HEIGHT[size]} ${drawing ? '[&_canvas]:cursor-crosshair' : ''}`}>
       <div ref={host} className="absolute inset-0" />
       <button type="button" onClick={focusLatest}
         className="absolute left-2 top-2 z-10 rounded-lg border border-white/10 bg-[#0b100e]/90 px-2.5 py-1.5 text-[11px] font-medium text-white/70 backdrop-blur transition-colors hover:border-white/25 hover:text-white">

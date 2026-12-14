@@ -283,3 +283,36 @@ test('zona M5: bonus kekuatan hanya bila berada di dalam zona M15/M30 searah', (
   // zona besar searah lain / lawan arah tidak dihitung
   assert.deepEqual(rankM5Zones(m5, [{ ...parent, kind: 'supply' as const }], 103, 1)[0].confluence, [])
 })
+
+// ── Regresi: rencana Telegram/jurnal harus memakai rencana panduan entry ──
+// Dulu dibandingkan lewat `zone.id` panduan yang berawalan mode ("trend:buy:…"),
+// sehingga tidak pernah cocok dengan id MapZone dan rencana panduan selalu dibuang.
+test('zoneTouchSignals memakai rencana panduan entry saat zonanya sama', async () => {
+  const { touchBuffer, zoneTouchSignals } = await import('../src/lib/mapping/touch')
+  const zone = {
+    id: 'M15:demand:1000', tf: 'M15', kind: 'demand', proximal: 100.8, distal: 100, low: 100, high: 100.8,
+    baseTime: 1000, formedTime: 2000, departureAtr: 2, widthAtr: 0.4, atr: 2, touches: 0, lastTouchTime: null,
+    status: 'fresh', brokenTime: null, ageBars: 5, strength: 70, strengthLabel: 'Kuat',
+    distance: 0, distanceAtr: 0, confluence: [], label: 'Demand M15',
+  }
+  const guidePlan = { entry: 100.8, stop: 99.5, targets: [{ price: 102.1 }, { price: 103.4 }] }
+  const model = {
+    price: 100.5, ranked: [zone], m5Zones: [], regime: { metrics: { atr: 2 } }, dayBias: { direction: 'bullish' },
+    guide: { touch: { zoneId: 'M15:demand:1000' }, plan: guidePlan, scalp: null },
+  }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [signal] = zoneTouchSignals(model as any, [])
+  assert.ok(signal, 'harga di dalam zona harus menghasilkan sinyal')
+  assert.equal(signal.plan.entry, 100.8)
+  assert.deepEqual(signal.plan.targets, [102.1, 103.4], 'target harus dari panduan, bukan hitungan cadangan')
+
+  // Tanpa kecocokan zona → rencana cadangan (zonePlan), targetnya beda.
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const [fallback] = zoneTouchSignals({ ...model, guide: { touch: null, plan: null, scalp: null } } as any, [])
+  assert.notDeepEqual(fallback.plan.targets, [102.1, 103.4])
+
+  // Buffer sentuhan menyesuaikan tebal zona: zona M5 tipis tidak boleh pakai buffer penuh.
+  assert.equal(touchBuffer({ low: 100, high: 100.8 }), 0.3)
+  assert.equal(Math.round(touchBuffer({ low: 100, high: 100.3 }) * 100) / 100, 0.15)
+  assert.equal(touchBuffer({ low: 100, high: 100.05 }), 0.1)
+})

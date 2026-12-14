@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { ArrowLeft, CandlestickChart } from 'lucide-react'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { MAP_TFS, TF_MS, type MapTF } from '@/lib/mapping/core'
 import { mappingCost } from '@/lib/mapping/cost'
 import { buildMappingModel, ZONE_TFS } from '@/lib/mapping/model'
@@ -18,8 +18,12 @@ import { FomoCard, fmt, Panel, RegimeCard, StatusDot, wib, ZoneList } from './se
 import { SummaryCard, WatchZonesCard } from './summary-card'
 import { TimeframeMatrix } from './tf-matrix'
 import { TerminalTabs } from './terminal-tabs'
+import { marketStructure, type Trendline } from '@/lib/mapping/structure'
+import { StructureCard } from './structure-card'
+import type { StructureLayer } from './structure-primitive'
 
 type ZoneScope = 'relevant' | 'all'
+const MANUAL_LINES_KEY = 'mapping-trendlines'
 const statusLabel = { fresh: 'Segar', tested: 'Sudah diuji', broken: 'Rusak' } as const
 
 function zoneDetail(zone: MapZone) {
@@ -28,12 +32,15 @@ function zoneDetail(zone: MapZone) {
 
 export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
   const [chartTf, setChartTf] = useState<MapTF>('M15')
-  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true })
+  const [layers, setLayers] = useState<ChartLayers>({ zones: true, ema: true, vwap: false, levels: true, range: true, structure: true, trendline: true })
   const [scope, setScope] = useState<ZoneScope>('relevant')
   const [showBroken, setShowBroken] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [now, setNow] = useState(() => Date.now())
   const [m5Zones, setM5Zones] = useState(false)
+  const [manualLines, setManualLines] = useState<Record<string, Trendline[]>>({})
+  const [drawing, setDrawing] = useState(false)
+  const [draft, setDraft] = useState<{ t: number; price: number } | null>(null)
   const feed = useMappingFeed(true)
 
   // Jam halaman 10 detik: cukup untuk status "candle tertutup" tanpa render tiap detik.
@@ -58,6 +65,58 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
     localStorage.setItem('mapping-m5-zones', next ? '1' : '0')
     if (isAdmin) void authed('/api/admin/mapping-settings', { method: 'POST', body: JSON.stringify({ m5Zones: next }) }).catch(() => null)
   }, [m5Zones, isAdmin])
+
+  // Trendline manual disimpan per timeframe di browser (milik pengguna, bukan hasil hitungan).
+  useEffect(() => {
+    const first = setTimeout(() => {
+      try {
+        const raw = localStorage.getItem(MANUAL_LINES_KEY)
+        if (raw) setManualLines(JSON.parse(raw) as Record<string, Trendline[]>)
+      } catch { /* data rusak → abaikan */ }
+    }, 0)
+    return () => clearTimeout(first)
+  }, [])
+  // Ref supaya handler klik chart selalu memakai data terbaru tanpa dibuat ulang tiap render.
+  const manualLinesRef = useRef(manualLines)
+  const barTimesRef = useRef<number[]>([])
+  const draftRef = useRef<{ t: number; price: number } | null>(null)
+  useEffect(() => { manualLinesRef.current = manualLines }, [manualLines])
+
+  const saveLines = useCallback((next: Record<string, Trendline[]>) => {
+    setManualLines(next)
+    try { localStorage.setItem(MANUAL_LINES_KEY, JSON.stringify(next)) } catch { /* penyimpanan penuh → abaikan */ }
+  }, [])
+  const addDrawPoint = useCallback((point: { t: number; price: number }) => {
+    // Waktu klik dipaskan ke candle terdekat: garis menempel ke candle dan selalu
+    // berada di dalam rentang data, sehingga chart bisa menggambarnya.
+    const times = barTimesRef.current
+    if (!times.length) return
+    const snapped = times.reduce((best, t) => Math.abs(t - point.t) < Math.abs(best - point.t) ? t : best, times[0])
+    const current = draftRef.current
+    if (!current) {
+      draftRef.current = { t: snapped, price: point.price }
+      setDraft(draftRef.current)
+      return
+    }
+    if (current.t === snapped) return // klik kedua di candle yang sama: garis tegak, tidak berguna
+    const [from, to] = current.t < snapped ? [current, { t: snapped, price: point.price }] : [{ t: snapped, price: point.price }, current]
+    const line: Trendline = {
+      id: `manual:${Date.now()}`, kind: to.price >= from.price ? 'support' : 'resistance', source: 'manual',
+      from, to, touches: 0, broken: false, brokenAt: null,
+    }
+    saveLines({ ...manualLinesRef.current, [chartTf]: [...(manualLinesRef.current[chartTf] ?? []), line] })
+    draftRef.current = null
+    setDraft(null)
+    setDrawing(false)
+  }, [chartTf, saveLines])
+  const deleteLine = useCallback((id: string) => {
+    saveLines({ ...manualLinesRef.current, [chartTf]: (manualLinesRef.current[chartTf] ?? []).filter(line => line.id !== id) })
+  }, [chartTf, saveLines])
+  const toggleDraw = useCallback(() => {
+    draftRef.current = null
+    setDraft(null)
+    setDrawing(value => !value)
+  }, [])
 
   const { bars, quote, calendar } = feed
   const model = useMemo(() => buildMappingModel(bars, quote, calendar, now, (quote?.spread ?? 0.2) + (mappingCost ?? 0), { m5Zones }),
@@ -117,7 +176,26 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
     })
   }, [ranked])
 
-  const chartBars = bars[chartTf] ?? []
+  const chartBars = useMemo(() => bars[chartTf] ?? [], [bars, chartTf])
+  const structure = useMemo(() => marketStructure(chartBars, chartTf), [chartBars, chartTf])
+  useEffect(() => { barTimesRef.current = chartBars.map(bar => bar.t) }, [chartBars])
+  const manual = useMemo(() => manualLines[chartTf] ?? [], [manualLines, chartTf])
+  const chartStructure = useMemo<StructureLayer>(() => {
+    const sec = (ms: number) => Math.floor(ms / 1000) as never
+    return {
+      // Dibatasi supaya chart tetap terbaca: hanya struktur terbaru yang digambar.
+      swings: (structure?.swings ?? []).filter(swing => swing.label).slice(-10)
+        .map(swing => ({ t: sec(swing.t), price: swing.price, type: swing.type, label: swing.label! })),
+      breaks: (structure?.events ?? []).slice(-5).map(event => ({
+        kind: event.kind, direction: event.direction, price: event.level, from: sec(event.swingAt), to: sec(event.at),
+      })),
+      lines: [...(structure?.trendlines ?? []), ...manual].map(line => ({
+        id: line.id, kind: line.kind, source: line.source, broken: line.broken,
+        from: { t: sec(line.from.t), price: line.from.price },
+        to: { t: sec(line.to.t), price: line.to.price },
+      })),
+    }
+  }, [structure, manual])
   const feedState = model.marketClosed ? 'closed' : feed.quoteError && !model.quoteFresh ? 'error' : model.fresh ? 'live' : 'delayed'
   const change = quote?.changePct ?? null
 
@@ -187,9 +265,9 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
               <div role="group" aria-label="Layer chart" className="flex flex-wrap gap-1.5">
                 <button type="button" aria-pressed={m5Zones} onClick={toggleM5}
                   className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors ${m5Zones ? 'border-violet-400/40 bg-violet-400/10 text-violet-200' : 'border-white/10 text-white/45 hover:text-white/80'}`}>Zona M5 {m5Zones ? 'aktif' : 'mati'}</button>
-                {([['zones', 'Zona'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
-                  <button key={key} type="button" aria-pressed={layers[key]} disabled={(key === 'range' && !regimeRange)} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
-                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
+                {([['zones', 'Zona'], ['structure', structure ? 'Struktur (BOS/CHoCH)' : 'Struktur (belum cukup data)'], ['trendline', 'Trendline'], ['range', regimeRange ? 'Range sideways' : 'Range sideways (tidak ada)'], ['ema', 'EMA20'], ['vwap', 'VWAP sesi'], ['levels', 'Level harian']] as const).map(([key, label]) => (
+                  <button key={key} type="button" aria-pressed={layers[key]} disabled={(key === 'range' && !regimeRange) || (key === 'structure' && !structure)} onClick={() => setLayers(current => ({ ...current, [key]: !current[key] }))}
+                    className={`min-h-8 rounded-full border px-3 text-[11px] font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-40 ${layers[key] ? key === 'range' ? 'border-sky-400/40 bg-sky-400/10 text-sky-200' : key === 'structure' || key === 'trendline' ? 'border-violet-400/40 bg-violet-400/10 text-violet-200' : 'border-primary/40 bg-primary/10 text-primary' : 'border-white/10 text-white/45 hover:text-white/80'}`}>{label}</button>
                 ))}
                 {(ZONE_TFS.includes(chartTf) || (m5Zones && chartTf === 'M5')) && (
                   <button type="button" aria-pressed={showBroken} onClick={() => setShowBroken(value => !value)}
@@ -199,7 +277,8 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
             </div>
             <div className="-mx-4 mt-3 border-t border-white/[0.05] sm:-mx-5">
               {chartBars.length ? (
-                <MappingChart tf={chartTf} bars={chartBars} zones={chartZones} levels={levels} layers={layers} selectedId={selectedId} onSelect={setSelectedId} rangeBox={rangeBox} />
+                <MappingChart tf={chartTf} bars={chartBars} zones={chartZones} levels={levels} layers={layers} selectedId={selectedId} onSelect={setSelectedId} rangeBox={rangeBox}
+                  structure={chartStructure} drawing={drawing} onDrawPoint={addDrawPoint} />
               ) : (
                 <div role="status" className="grid h-[420px] place-items-center text-sm text-white/50 sm:h-[520px]">
                   {feed.errors[chartTf] ? `Candle ${chartTf} belum tersedia. Mencoba lagi…` : `Memuat candle ${chartTf}…`}
@@ -209,7 +288,11 @@ export function MappingView({ isAdmin = false }: { isAdmin?: boolean }) {
           </Panel>
           <WatchZonesCard model={model} onFocusZone={focusZone} />
           </div>
-          <ZoneList model={model} selectedId={selectedId} onSelect={focusZone} now={now} />
+          <div className="space-y-4">
+            <StructureCard tf={chartTf} structure={structure} price={model.price} manual={manual}
+              drawing={drawing} draft={draft} onToggleDraw={toggleDraw} onDeleteLine={deleteLine} />
+            <ZoneList model={model} selectedId={selectedId} onSelect={focusZone} now={now} />
+          </div>
         </div>
 
         <EntryGuideCard model={model} />

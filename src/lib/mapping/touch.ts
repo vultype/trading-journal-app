@@ -13,12 +13,22 @@ export type ZoneTouchSignal = {
   plan: { entry: number; stop: number; targets: number[] }
 }
 
-const BUFFER = 0.3 // $0,30 = 3 pips
+const BUFFER_MAX = 0.3  // $0,30 = 3 pips, untuk zona M15/M30 yang tebal
+const BUFFER_MIN = 0.1  // $0,10 = 1 pip
+
+/**
+ * Toleransi sentuhan, menyesuaikan tebal zona. Zona M5 bisa setipis 3 pips —
+ * buffer tetap $0,30 akan menyalakan notifikasi saat harga masih jauh di luar
+ * zona, jadi buffer dibatasi setengah lebar zona.
+ */
+export const touchBuffer = (zone: { low: number; high: number }) =>
+  Math.min(BUFFER_MAX, Math.max(BUFFER_MIN, (zone.high - zone.low) * 0.5))
 
 /** Zona yang disentuh harga sekarang atau oleh candle M5 dalam `windowMs` terakhir. */
 export function touchedZones(ranked: RankedZone[], price: number | null, recent: Bar[]): RankedZone[] {
   return ranked.filter(zone => {
-    const lo = zone.low - BUFFER, hi = zone.high + BUFFER
+    const buffer = touchBuffer(zone)
+    const lo = zone.low - buffer, hi = zone.high + buffer
     if (price !== null && price >= lo && price <= hi) return true
     return recent.some(bar => bar.l <= hi && bar.h >= lo)
   })
@@ -53,8 +63,9 @@ export function zoneTouchSignals(model: MappingModel, recent: Bar[]): ZoneTouchS
     const direction = zone.kind === 'demand' ? 'bullish' as const : 'bearish' as const
     const counter = bias !== 'neutral' && bias !== direction
     // Pakai rencana panduan entry bila zonanya sama, supaya angka = tiket di dashboard.
-    const guidePlan = model.guide.touch?.zone.id === zone.id ? model.guide.plan
-      : model.guide.scalp?.touch.zone.id === zone.id ? model.guide.scalp.plan : null
+    // Dibandingkan lewat `zoneId` (id MapZone asli), bukan `zone.id` panduan yang berawalan mode.
+    const guidePlan = model.guide.touch?.zoneId === zone.id ? model.guide.plan
+      : model.guide.scalp?.touch.zoneId === zone.id ? model.guide.scalp.plan : null
     const plan = guidePlan ? { entry: guidePlan.entry, stop: guidePlan.stop, targets: guidePlan.targets.map(t => t.price) } : zonePlan(zone, model.ranked, model.price, atr)
     return {
       direction, counter, plan, strength: zone.strengthLabel,

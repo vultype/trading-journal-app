@@ -41,6 +41,13 @@ export type EntryPlan = {
 export type GuideTouch = {
   direction: 'bullish' | 'bearish'
   zone: { id: string; label: string; low: number; high: number; distal: number }
+  /**
+   * Id zona supply/demand asli (`MapZone.id`) bila area ini memang sebuah zona.
+   * null untuk area tepi range / batas breakout. Dipakai `touch.ts` agar rencana
+   * Entry/SL/TP di Telegram & jurnal SAMA dengan yang tampil di panduan entry —
+   * `zone.id` di atas sudah diberi awalan mode sehingga tidak pernah cocok.
+   */
+  zoneId: string | null
   verdict: { title: string }
   /** true = melawan bias hari ini (scalp tipis). */
   counter: boolean
@@ -353,6 +360,7 @@ export function entryGuide(input: GuideInput): EntryGuide {
     ? {
       direction: want as 'bullish' | 'bearish',
       zone: { id: `${mode}:${side}:${own && mode === 'trend' ? own.id : (buy ? area.low : area.high).toFixed(0)}`, label: area.name, low: area.low, high: area.high, distal: area.stopRef },
+      zoneId: mode === 'trend' && own ? own.id : null,
       verdict: { title: story.headline }, counter: false, plan: toTouch(plan),
     } : null
 
@@ -384,7 +392,7 @@ export function entryGuide(input: GuideInput): EntryGuide {
         : 'Zona di luar setup utama — scalp tipis dengan target pendek.'
       scalp = {
         plan: sPlan, note,
-        touch: { direction: dir, zone: { id: `scalp:${hit.id}`, label: hit.label, low: hit.low, high: hit.high, distal: hit.distal },
+        touch: { direction: dir, zone: { id: `scalp:${hit.id}`, label: hit.label, low: hit.low, high: hit.high, distal: hit.distal }, zoneId: hit.id,
           verdict: { title: `${counter ? 'Scalp melawan bias' : 'Scalp tipis'} · ${sSide.toUpperCase()} di ${hit.label}` }, counter, plan: toTouch(sPlan) },
       }
     }

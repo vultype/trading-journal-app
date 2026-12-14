@@ -81,6 +81,11 @@ export function evaluateJournalEntry(entry: JournalEntry, m5: Bar[], now: number
   const buy = entry.direction === 'bullish'
   const dir = buy ? 1 : -1
   const { entry: price, stop, targets } = entry.plan
+  // Rencana tanpa target / harga tidak masuk akal tidak bisa dinilai: biarkan
+  // berjalan sampai kedaluwarsa daripada membandingkan dengan NaN (selalu false).
+  if (!Number.isFinite(price) || !Number.isFinite(stop) || !targets.every(Number.isFinite) || !targets.length) {
+    return extendSnapshot({ ...entry, note: entry.note ?? 'Rencana tidak lengkap — tidak bisa dinilai otomatis.' }, m5)
+  }
   const [tp1, tp2 = tp1] = targets
   const after = m5.filter(bar => bar.t >= entry.at)
   let next: JournalEntry = { ...entry }

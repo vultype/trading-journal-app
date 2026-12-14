@@ -32,7 +32,9 @@ export async function insertJournalEntries(entries: JournalEntry[]) {
 export async function updateOpenJournal(m5: Bar[], now: number) {
   const c = client(); if (!c || !m5.length) return 0
   try {
-    const { data, error } = await c.from(TABLE).select('id,data').eq('settled', false).limit(50)
+    // Urut dari yang paling lama: kalau setup terbuka melebihi batas, yang tertua
+    // tetap dievaluasi sampai selesai, bukan tertinggal selamanya.
+    const { data, error } = await c.from(TABLE).select('id,data').eq('settled', false).order('created_at', { ascending: true }).limit(100)
     if (error || !data) return 0
     const rows = (data as { data: JournalEntry }[]).map(row => evaluateJournalEntry(row.data, m5, now))
     if (rows.length) await c.from(TABLE).upsert(rows.map(entry => toRow(entry, now)), { onConflict: 'id' })
